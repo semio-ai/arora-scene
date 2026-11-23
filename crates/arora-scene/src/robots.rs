@@ -65,6 +65,9 @@ pub struct RobotLoad {
     /// Where it stands, in the driver's frame. `None` keeps the pose of the
     /// robot it replaces, or the origin for a new instance.
     pub pose: Option<Pose>,
+    /// Draw it as a ghost of itself: a robot standing for where another is
+    /// asked to go rather than where it is.
+    pub ghost: bool,
 }
 
 impl RobotLoad {
@@ -91,6 +94,7 @@ impl RobotLoad {
                 joints,
             },
             pose: None,
+            ghost: false,
         })
     }
 }
@@ -280,15 +284,17 @@ pub(crate) fn take_requests(
                 };
                 let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(asset.glb.clone()));
                 log::info!("loading {} into {}", asset.glb, asset.instance);
-                let root = commands
-                    .spawn((
-                        WorldAssetRoot(scene),
-                        transform,
-                        asset.clone(),
-                        Incoming,
-                        Visibility::Hidden,
-                    ))
-                    .id();
+                let mut spawned = commands.spawn((
+                    WorldAssetRoot(scene),
+                    transform,
+                    asset.clone(),
+                    Incoming,
+                    Visibility::Hidden,
+                ));
+                if load.ghost {
+                    spawned.insert(arora_visuals::ghost::Ghost);
+                }
+                let root = spawned.id();
                 at.incoming = Some((root, asset, transform.scale));
             }
             RobotRequest::Select(instance, elements) => {
@@ -601,6 +607,7 @@ mod tests {
             [RobotRequest::Load(RobotLoad {
                 asset: asset("a", "a3.glb"),
                 pose: None,
+                ghost: false,
             })],
         );
         app.update();
@@ -672,6 +679,7 @@ mod tests {
         RobotRequest::Load(RobotLoad {
             asset: asset(instance, glb),
             pose,
+            ghost: false,
         })
     }
 
@@ -955,6 +963,7 @@ mod tests {
                 &RobotLoad {
                     asset: asset("", "a.glb"),
                     pose: None,
+                    ghost: false,
                 },
                 &[("a".to_string(), None), ("b".to_string(), None)],
                 &[arora_visuals::select::Selection::of("x")],

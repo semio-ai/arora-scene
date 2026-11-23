@@ -101,6 +101,7 @@ pub fn apply_values(
     mut transforms: Query<&mut Transform>,
     mut weights: Query<&mut MorphWeights>,
     mut material_handles: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    ghosts: Query<&arora_visuals::ghost::GhostOf>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut joint_gizmos: Query<&mut JointGizmo>,
     children: Query<&Children>,
@@ -230,8 +231,11 @@ pub fn apply_values(
                             }]
                         } else {
                             let entities = if is_material(feature) {
+                                // A ghosted mesh keeps its own material as
+                                // `GhostOf`, and its ghost follows that
+                                // material's colour: a write lands there.
                                 let mut meshes = primitives(element.node, &children, |e| {
-                                    material_handles.contains(e)
+                                    material_handles.contains(e) || ghosts.contains(e)
                                 });
                                 if meshes.is_empty() {
                                     meshes.extend(element.mesh);
@@ -275,6 +279,7 @@ pub fn apply_values(
                     &mut transforms,
                     &mut weights,
                     &material_handles,
+                    &ghosts,
                     &mut materials,
                 ) {
                     count += 1;
@@ -379,6 +384,7 @@ fn apply(
     transforms: &mut Query<&mut Transform>,
     weights: &mut Query<&mut MorphWeights>,
     material_handles: &Query<&mut MeshMaterial3d<StandardMaterial>>,
+    ghosts: &Query<&arora_visuals::ghost::GhostOf>,
     materials: &mut Assets<StandardMaterial>,
 ) -> bool {
     let triple = |current: [f32; 3]| match value {
@@ -440,11 +446,11 @@ fn apply(
         | FeatureKind::Opacity
         | FeatureKind::Emissive
         | FeatureKind::Metalness => {
-            let Some(mut material) = material_handles
-                .get(binding.entity)
-                .ok()
-                .and_then(|handle| materials.get_mut(&handle.0))
-            else {
+            let handle = match material_handles.get(binding.entity) {
+                Ok(handle) => Some(handle.0.clone()),
+                Err(_) => ghosts.get(binding.entity).ok().map(|ghost| ghost.original.clone()),
+            };
+            let Some(mut material) = handle.and_then(|handle| materials.get_mut(&handle)) else {
                 return false;
             };
             match &binding.feature {

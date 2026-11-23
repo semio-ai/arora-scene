@@ -70,6 +70,13 @@ export interface LoadOptions {
    * robot it replaces stood, or at the origin.
    */
   pose?: Pose;
+  /**
+   * Draws it as a ghost of itself, as Studio draws a robot standing for where
+   * another is asked to go. Its colour follows its elements' own, so a
+   * colour written to them with `setValue` tints it. Read at load; a robot
+   * swapped into the instance takes the new load's.
+   */
+  ghost?: boolean;
 }
 
 /**
@@ -411,7 +418,7 @@ async function start(
         waiting.unloaded = true;
       }
     },
-    load(id, glb, { key, pose } = {}) {
+    load(id, glb, { key, pose, ghost } = {}) {
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -424,7 +431,7 @@ async function start(
         }
       }
       try {
-        wasm.load(id, glb, JSON.stringify({ key, pose }));
+        wasm.load(id, glb, JSON.stringify({ key, pose, ghost }));
       } catch (error) {
         return Promise.reject(error);
       }

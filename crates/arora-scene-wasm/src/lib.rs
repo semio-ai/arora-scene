@@ -113,10 +113,12 @@ struct LoadOptions {
     /// Where the robot stands, Z up, in metres. Absent, it stands where the
     /// robot it replaces stood, or at the origin.
     pose: Option<Pose>,
+    /// Draw it as a ghost of itself.
+    ghost: bool,
 }
 
 /// Loads the robot in `glb` into the instance `instance`, the page's own name
-/// for it, with `options` as JSON (`{ key, pose }`). Under a new id it adds a
+/// for it, with `options` as JSON (`{ key, pose, ghost }`). Under a new id it adds a
 /// robot; under one the scene shows it swaps that robot, which keeps showing
 /// until this one has loaded whole and then goes, with the controls on its
 /// joints and elements. A `loaded` or `loadFailed` event naming the instance
@@ -136,6 +138,7 @@ pub fn load(instance: String, glb: Vec<u8>, options: String) -> Result<(), JsVal
     let mut load = RobotLoad::read(instance, options.key, asset_id(&path), &glb)
         .map_err(|e| error(format!("{e:#}")))?;
     load.pose = options.pose;
+    load.ghost = options.ghost;
     dir.insert_asset(Path::new(&path), glb);
     REQUESTS
         .lock()

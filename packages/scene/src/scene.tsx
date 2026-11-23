@@ -17,6 +17,8 @@ export interface SceneRobot {
   key: string;
   /** Where it stands when it loads, Z up, in metres; the origin if absent. */
   pose?: Pose;
+  /** Drawn as a ghost of itself; see `LoadOptions.ghost`. */
+  ghost?: boolean;
 }
 
 export interface SceneProps {
@@ -103,7 +105,7 @@ export function Scene({
       if (asked.current.get(id) === robot.key) continue;
       asked.current.set(id, robot.key);
       scene
-        .load(id, robot.glb, { key: robot.key, pose: robot.pose })
+        .load(id, robot.glb, { key: robot.key, pose: robot.pose, ghost: robot.ghost })
         .catch((error: unknown) =>
           onError ? onError(error) : console.error(error),
         );
