@@ -222,12 +222,42 @@ export type Annotation =
       color?: string;
       size?: ControlSize;
     }
-  /** A dot at a point; `size` is its diameter, 12 pixels when absent. */
+  /**
+   * A dot at a point; `size` is its diameter, 12 pixels when absent. With
+   * `ground`, it stands on the floor below its point.
+   */
   | {
       kind: "marker";
       at: AnnotationMount;
       color?: string;
       size?: ControlSize;
+      ground?: boolean;
+    }
+  /**
+   * Lines through points in order, back to the first when `closed`. With
+   * `ground`, every point drops to the floor (Z 0).
+   */
+  | {
+      kind: "path";
+      points: AnnotationMount[];
+      closed?: boolean;
+      color?: string;
+      dashed?: boolean;
+      ground?: boolean;
+    }
+  /**
+   * An area within points in order, filled (`fill` its opacity, 0.3 when
+   * absent) and outlined unless `outline` is false. Its points are taken to
+   * lie in one plane. With `ground`, every point drops to the floor: a
+   * polygon through a robot's feet is then its support polygon.
+   */
+  | {
+      kind: "polygon";
+      points: AnnotationMount[];
+      color?: string;
+      fill?: number;
+      outline?: boolean;
+      ground?: boolean;
     };
 
 /**

@@ -583,7 +583,53 @@ function Running({ robot: first }: { robot: Robot }) {
             type="button"
             disabled={!scene || !current}
             onClick={() => {
-              for (const name of ["dot", "down", "along", "home"])
+              const elements = scene?.robots.get(current)?.elements ?? [];
+              if (!scene || elements.length < 3) return;
+              // Through three of its elements, spread along its list: a
+              // polygon dropped to the floor and the path its points take in
+              // the air, both following the robot as it moves.
+              const step = Math.floor(elements.length / 3);
+              const points = [0, 1, 2].map((k) => ({
+                kind: "element" as const,
+                instance: current,
+                id: elements[elements.length - 1 - k * step]!.id,
+              }));
+              scene.annotate({
+                op: "set",
+                key: `${current}/support`,
+                annotation: {
+                  kind: "polygon",
+                  points,
+                  color: "#a3e635",
+                  ground: true,
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/trace`,
+                annotation: {
+                  kind: "path",
+                  points,
+                  color: "#e879f9",
+                  dashed: true,
+                },
+              });
+            }}
+          >
+            Shade under it
+          </button>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              for (const name of [
+                "dot",
+                "down",
+                "along",
+                "home",
+                "support",
+                "trace",
+              ])
                 scene?.annotate({ op: "remove", key: `${current}/${name}` });
             }}
           >

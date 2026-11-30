@@ -262,8 +262,8 @@ scene.control({ op: "remove", key: "left-hand-goal" });
 
 ### Annotations
 
-`scene.annotate({ op: "set", key, annotation })` draws a line, an arrow or a
-marker under a key of the page's own, and `{ op: "remove", key }` takes it
+`scene.annotate({ op: "set", key, annotation })` draws a line, an arrow, a
+marker, a path or a polygon under a key of the page's own, and `{ op: "remove", key }` takes it
 away; setting a key again replaces what it drew. Annotations mark what the
 scene shows (a goal against where a tip reached, a force at a foot) and take
 no pointer.
@@ -278,6 +278,12 @@ no pointer.
 - **They are drawn with the controls' shapes**: a line is the guide lines'
   stroke, solid or `dashed`, and an arrowhead is a transform control's at
   the same `size`. Like controls, they draw over everything.
+- **Paths and polygons** draw through points in order: a `path` as lines,
+  `closed` or not, a `polygon` filled (translucent) and outlined.
+- **`ground` drops points to the floor** (Z 0) on a marker, a path or a
+  polygon. A polygon through a robot's feet, grounded, is its support polygon
+  however the feet lift; a grounded marker on its body is its projection on
+  the floor.
 - An annotation on a robot that is not there yet shows once it is.
 
 ### Events
