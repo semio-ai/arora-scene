@@ -260,6 +260,7 @@ function Showing({ glb }: { glb: Uint8Array }) {
   const [joints, setJoints] = useState<Joint[]>();
   const [on, setOn] = useState<Set<string>>(() => new Set([GROUPS[1]!.name]));
   const [sweeping, setSweeping] = useState(true);
+  const [failed, setFailed] = useState<string>();
   // Every key set, by group, so turning a group off removes exactly those.
   const drawn = useRef(new Map<string, string[]>());
 
@@ -325,8 +326,12 @@ function Showing({ glb }: { glb: Uint8Array }) {
   }, [scene, joints, sweeping]);
 
   const onEvent = (event: SceneEvent) => {
-    if (event.type === "loaded" && event.instance === INSTANCE)
+    if (event.type === "loaded" && event.instance === INSTANCE) {
+      setFailed(undefined);
       setJoints(event.joints);
+    }
+    if (event.type === "loadFailed" && event.instance === INSTANCE)
+      setFailed(event.error);
   };
 
   const toggle = (name: string) =>
@@ -349,6 +354,7 @@ function Showing({ glb }: { glb: Uint8Array }) {
         options={{ environment: "sky" }}
         onReady={setScene}
         onEvent={onEvent}
+        onError={(error) => setFailed(String(error))}
         style={{ height: "100%" }}
       />
       <aside
@@ -377,7 +383,11 @@ function Showing({ glb }: { glb: Uint8Array }) {
             None
           </button>
         </div>
-        {!robot && <p>Loading the robot…</p>}
+        {failed ? (
+          <p style={{ color: "#f87171" }}>The robot did not load: {failed}</p>
+        ) : (
+          !robot && <p>Loading the robot…</p>
+        )}
         {robot && robot.chain.length < 2 && (
           <p style={{ color: "#fbbf24" }}>
             This robot has fewer than two moving parts, so the lines, paths
