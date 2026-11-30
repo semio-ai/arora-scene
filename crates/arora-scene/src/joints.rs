@@ -34,8 +34,10 @@ pub struct JointBinding {
     /// A mimic joint stands at `value * multiplier + offset` of the
     /// animatable it follows.
     pub mimic: Option<(f32, f32)>,
-    /// The stops a limited joint holds to, `(min, max)`; `None` for a joint
-    /// that turns without end.
+    /// The stops a limited joint's animatable holds to, `(min, max)`; `None`
+    /// for a joint that turns without end. They are the animatable's, which
+    /// a mimic shares with its leader, so they bound the value the animatable
+    /// holds, before the mimic maps it.
     pub limits: Option<(f32, f32)>,
 }
 
@@ -59,16 +61,17 @@ impl JointBinding {
         })
     }
 
-    /// The value this joint stands at when its animatable holds `value`: the
-    /// mimic's scale and offset applied, then held to the joint's own stops.
-    /// A robot cannot stand past its limits, so a value written past them
-    /// poses it at the stop rather than through it.
+    /// The value this joint stands at when its animatable holds `value`:
+    /// held to the animatable's stops, then the mimic's scale and offset
+    /// applied. A robot cannot stand past its limits, so a value written past
+    /// them poses it at the stop rather than through it, and a mimic stands
+    /// where its leader at that stop puts it.
     pub fn joint_value(&self, value: f32) -> f32 {
-        let value = mimicked(self.mimic, value);
-        match self.limits {
+        let value = match self.limits {
             Some((min, max)) => value.clamp(min, max),
             None => value,
-        }
+        };
+        mimicked(self.mimic, value)
     }
 
     /// The joint value the body stands at, read back from its transform: the
@@ -197,13 +200,28 @@ mod tests {
     }
 
     #[test]
-    fn a_limited_joint_stops_at_its_limits_after_the_mimic() {
+    fn a_limited_joint_holds_its_animatable_to_the_stops_before_the_mimic() {
         let plain = bind(JointKind::Revolute, 0.0, None).unwrap();
         assert_eq!(plain.joint_value(2.0), 1.0);
         assert_eq!(plain.joint_value(-3.0), -1.0);
-        // 0.8 * -2 + 0.1 is -1.5: past the stop the mimic itself would reach.
+        // The stops are the leader's, shared through the animatable: 0.8 is
+        // within them, and the mimic stands where 0.8 puts it, -1.5, though
+        // that is past the leader's own stop; 2.0 is held to 1.0 first.
         let mimic = bind(JointKind::Revolute, 0.0, Some((-2.0, 0.1))).unwrap();
-        assert_eq!(mimic.joint_value(0.8), -1.0);
+        assert!((mimic.joint_value(0.8) - -1.5).abs() < 1e-6);
+        assert!((mimic.joint_value(2.0) - -1.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mimic_exported_past_its_leaders_stop_stands_at_rest_at_the_default() {
+        // A slide that follows at twice its leader, whose stops are [0, 0.04]
+        // and whose default is at the top one: exported at 0.08.
+        let mut leader = joint(JointKind::Prismatic, 0.04, Some((2.0, 0.0)));
+        leader.min = 0.0;
+        leader.max = 0.04;
+        let binding = JointBinding::new(&leader, Entity::PLACEHOLDER, rest()).unwrap();
+        assert!((binding.rest_value - 0.08).abs() < 1e-6);
+        assert_eq!(binding.pose(binding.joint_value(0.04)), rest());
     }
 
     #[test]
