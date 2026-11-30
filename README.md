@@ -90,9 +90,10 @@ which backend a page would get.
   active area to the next; the first area, and the whole canvas given back,
   are taken at once) and `scene.setBelowFloor`.
 - **The floor can show what sinks below it**: `belowFloor` in the options, or
-  `scene.setBelowFloor({ color, tolerance })`. A surface more than
-  `tolerance` metres below the floor shows through it in `color`, with a
-  solid line where it crosses the floor; the floor elsewhere is unchanged.
+  `scene.setBelowFloor({ color, tolerance })`. A surface below the floor
+  shows through it; one more than `tolerance` metres below is tinted
+  `color`, with a solid line where it sinks past `tolerance`; the floor
+  elsewhere is unchanged.
   The floor finds what is below it in a depth prepass, which costs a second
   draw of every opaque mesh while the warning is on. WebGL 2 cannot read
   that prepass, so on the `webgl2` backend the floor is instead half
