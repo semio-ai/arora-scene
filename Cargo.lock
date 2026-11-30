@@ -270,7 +270,7 @@ dependencies = [
 [[package]]
 name = "arora-visuals"
 version = "0.1.0"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=b65b980#b65b980ad01ee3b196d6370ea34f18347c093d65"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=dec6497#dec649711dc97132f8b4351e17575696020ad484"
 dependencies = [
  "anyhow",
  "bevy",
