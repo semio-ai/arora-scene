@@ -1,4 +1,5 @@
 import type {
+  AnnotationCommand,
   Backend,
   BelowFloorOptions,
   ControlCommand,
@@ -16,6 +17,7 @@ interface Module {
   default: (input?: unknown) => Promise<unknown>;
   mount: (canvas: string, options: string) => void;
   load: (instance: string, glb: Uint8Array, options: string) => void;
+  annotate: (command: string) => void;
   unload: (instance: string) => void;
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
@@ -157,6 +159,12 @@ export interface SceneHandle {
    * a `control` event, and the driver writes the change.
    */
   control(command: ControlCommand): void;
+  /**
+   * Sets or removes an annotation, by the host's key for it: a line, an
+   * arrow or a marker drawn to mark what the scene shows. One on a robot
+   * still loading shows once the robot is there.
+   */
+  annotate(command: AnnotationCommand): void;
   /**
    * Abandons the drag in hand on a control, if there is one: it closes with a
    * `cancel` event, and nothing more is sent for it, the button coming up
@@ -416,6 +424,9 @@ async function start(
     setValue(id, target, value, feature) {
       const values = typeof value === "number" ? [value] : value;
       wasm.set_value(id, target, feature ?? "", Float32Array.from(values));
+    },
+    annotate(command) {
+      wasm.annotate(JSON.stringify(command));
     },
     control(command) {
       wasm.control(JSON.stringify(command));

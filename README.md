@@ -260,6 +260,26 @@ scene.control({ op: "remove", key: "left-hand-goal" });
 - **`show` is the driver's.** The scene also hides controls on its own account
   (on a ghosted robot), and shows one only when neither wants it hidden.
 
+### Annotations
+
+`scene.annotate({ op: "set", key, annotation })` draws a line, an arrow or a
+marker under a key of the page's own, and `{ op: "remove", key }` takes it
+away; setting a key again replaces what it drew. Annotations mark what the
+scene shows (a goal against where a tip reached, a force at a foot) and take
+no pointer.
+
+- **Where an annotation is mounted and which way it points are separate.**
+  Each point is `{ kind: "world", position }` (Z up, metres) or
+  `{ kind: "element", instance, id, offset }`, which follows the element. An
+  arrow's `direction`, whose length is the arrow's in metres, is in the
+  world's frame (`frame: "world"`, the default) or its mount's
+  (`frame: "mount"`), so an arrow on a foot can point down in the world
+  however the foot turns.
+- **They are drawn with the controls' shapes**: a line is the guide lines'
+  stroke, solid or `dashed`, and an arrowhead is a transform control's at
+  the same `size`. Like controls, they draw over everything.
+- An annotation on a robot that is not there yet shows once it is.
+
 ### Events
 
 - **`overlay`**: element and gizmo boxes on screen, and the gizmo under the

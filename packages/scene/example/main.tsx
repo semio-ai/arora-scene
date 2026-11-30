@@ -526,6 +526,70 @@ function Running({ robot: first }: { robot: Robot }) {
             Select its first element
           </button>
         </div>
+        <h4>Annotations</h4>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              const id = scene?.robots.get(current)?.elements[0]?.id;
+              if (!scene || !id) return;
+              const at = { kind: "element", instance: current, id } as const;
+              // On the element: a dot, an arrow straight down in the world
+              // however the element turns, an arrow along the element's own
+              // X as it turns, and a dashed line to the world's origin.
+              scene.annotate({
+                op: "set",
+                key: `${current}/dot`,
+                annotation: { kind: "marker", at, color: "#facc15" },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/down`,
+                annotation: {
+                  kind: "arrow",
+                  at,
+                  direction: [0, 0, -0.3],
+                  frame: "world",
+                  color: "#f97316",
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/along`,
+                annotation: {
+                  kind: "arrow",
+                  at,
+                  direction: [0.3, 0, 0],
+                  frame: "mount",
+                  color: "#22d3ee",
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/home`,
+                annotation: {
+                  kind: "line",
+                  from: at,
+                  to: { kind: "world", position: [0, 0, 0] },
+                  dashed: true,
+                },
+              });
+            }}
+          >
+            Mark its first element
+          </button>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              for (const name of ["dot", "down", "along", "home"])
+                scene?.annotate({ op: "remove", key: `${current}/${name}` });
+            }}
+          >
+            Clear its marks
+          </button>
+        </div>
         <h4>Values</h4>
         <form onSubmit={write} style={{ display: "grid", gap: 8 }}>
           <input
