@@ -16,7 +16,7 @@ nothing.
 | -- | -- |
 | `crates/arora-scene` | The scene as a Bevy library, with no window and no browser in it, and the native tooling behind its `cli` feature: a test window, a tuning panel, offscreen timing. |
 | `crates/arora-scene-wasm` | The browser host: the wasm module the npm package loads. One build per GPU backend, because Bevy chooses its backend at compile time. |
-| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` page drives the scene by hand. |
+| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
 
 The npm package is the product. The crates are its source and the native
 tools around it, and are not published.
@@ -49,6 +49,11 @@ Open the example with `?glb=<url>` (and `&backend=webgl2` to force WebGL2),
 or choose a robot GLB on the page. It plays a driver: it loads several robots,
 writes values, adds joint controls and goals, writes their drags back, and
 swaps and removes robots.
+
+`annotations.html` on the same server shows each kind of annotation on one
+robot, a group at a time, with its joints swept so what is mounted on it can
+be seen to follow; each group says what to look for. An arm shows every group
+best.
 
 The workspace patches `bevy_pbr` so `StandardMaterial` draws on Safari's
 WebGPU; the root `Cargo.toml` says why and when to drop it.
