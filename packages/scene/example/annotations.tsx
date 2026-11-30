@@ -31,6 +31,12 @@ interface Group {
   /** What to look for while it shows. */
   look: string;
   colors: string[];
+  /**
+   * Fixed in the world, with nothing on the robot: drawn whatever robot is
+   * loaded, moving parts or none.
+   */
+  world?: boolean;
+  /** Given no robot only when `world`. */
   draw: (robot: Robot) => Record<string, Annotation>;
 }
 
@@ -172,6 +178,7 @@ const GROUPS: Group[] = [
       "and an extra point midway along an edge. The fill should cover the U " +
       "exactly, notch and all, with no fan across the notch.",
     colors: ["#fb7185"],
+    world: true,
     draw: () => ({
       u: {
         kind: "polygon",
@@ -199,6 +206,7 @@ const GROUPS: Group[] = [
       "orbit until the camera sits beside them, with their start behind " +
       "you: the part in front of you stays drawn rather than vanishing.",
     colors: ["#fde047", "#38bdf8"],
+    world: true,
     draw: () => ({
       long: {
         kind: "line",
@@ -275,13 +283,16 @@ function Showing({ glb }: { glb: Uint8Array }) {
 
   // Draws the groups turned on and takes away the ones turned off.
   useEffect(() => {
-    if (!scene || !robot) return;
+    // Once a robot has loaded, whether or not it has moving parts: a group
+    // fixed in the world draws on any robot.
+    if (!scene || !joints) return;
     for (const group of GROUPS) {
       const keys = drawn.current.get(group.name) ?? [];
       for (const key of keys) scene.annotate({ op: "remove", key });
       drawn.current.delete(group.name);
       if (!on.has(group.name)) continue;
-      const annotations = group.draw(robot);
+      if (!robot && !group.world) continue;
+      const annotations = group.draw(robot ?? { chain: [], tip: "" });
       for (const [name, annotation] of Object.entries(annotations))
         scene.annotate({
           op: "set",
@@ -386,7 +397,13 @@ function Showing({ glb }: { glb: Uint8Array }) {
         {failed ? (
           <p style={{ color: "#f87171" }}>The robot did not load: {failed}</p>
         ) : (
-          !robot && <p>Loading the robot…</p>
+          !joints && <p>Loading the robot…</p>
+        )}
+        {joints && !robot && (
+          <p style={{ color: "#fbbf24" }}>
+            This robot has no moving parts, so only the groups fixed in the
+            world draw.
+          </p>
         )}
         {robot && robot.chain.length < 2 && (
           <p style={{ color: "#fbbf24" }}>
@@ -399,6 +416,7 @@ function Showing({ glb }: { glb: Uint8Array }) {
             <input
               type="checkbox"
               checked={on.has(group.name)}
+              disabled={!!joints && !robot && !group.world}
               onChange={() => toggle(group.name)}
             />
             <b>
