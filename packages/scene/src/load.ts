@@ -92,9 +92,11 @@ export interface LoadOptions {
 }
 
 /**
- * Why a load did not finish, with what its GLB had that a repair fixes: a
- * load refused for an unrepaired `nodeTransforms` lists it here, so a host
- * can offer the repair.
+ * Why the scene refused or failed a load, with what its GLB had that a
+ * repair fixes: a load refused for an unrepaired `nodeTransforms` lists it
+ * here, so a host can offer the repair. A load that did not finish for
+ * another reason, its instance unloaded or a later load into it replacing
+ * it, rejects with a plain `Error`: nothing about its GLB went wrong.
  */
 export class LoadError extends Error {
   constructor(
@@ -505,7 +507,13 @@ async function start(
       try {
         wasm.load(id, glb, JSON.stringify({ key, pose, repair }));
       } catch (error) {
-        return Promise.reject(error);
+        // Refused at once: what the GLB had comes with the refusal.
+        const issues = (error as { issues?: Issue[] } | null)?.issues;
+        return Promise.reject(
+          Array.isArray(issues)
+            ? new LoadError(String((error as Error).message), issues)
+            : error,
+        );
       }
       const settled = new Promise<void>((resolve, reject) =>
         held.pending.push({ key, resolve, reject }),

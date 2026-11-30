@@ -308,7 +308,9 @@ scene.control({ op: "remove", key: "left-hand-goal" });
 - **`loadFailed`**: a load into an `instance` that did not finish, with its
   `key`, the `error` and the GLB's `issues`: the GLB could not be loaded, a
   later load into the same instance replaced it, or the instance was
-  unloaded. `load`'s promise rejects from it, with a `LoadError`.
+  unloaded. `load`'s promise rejects from it, with a `LoadError` for a GLB
+  the scene refused or could not load; a load its instance's unload cancelled
+  rejects at once with a plain `Error`.
 
 ### Poses
 

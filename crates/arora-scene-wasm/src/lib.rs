@@ -174,7 +174,7 @@ pub fn load(instance: String, glb: Vec<u8>, options: String) -> Result<(), JsVal
     let (glb, issues) = arora_scene::robots::repair(glb, &options.repair);
     let path = content_path(&glb);
     let mut load = RobotLoad::read(instance, options.key, asset_id(&path), &glb)
-        .map_err(|e| error(format!("{e:#}")))?;
+        .map_err(|e| load_error(format!("{e:#}"), &issues))?;
     load.pose = options.pose;
     load.asset.issues = issues;
     served.serve(&path, glb);
@@ -431,6 +431,20 @@ fn mark(_name: &str) {
 
 fn error(message: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&message.to_string())
+}
+
+/// A load refused at once, as an `Error` carrying what its GLB had that a
+/// repair fixes, so the page can offer the repair as it can for a load that
+/// fails later (`loadFailed`).
+fn load_error(message: String, issues: &[arora_scene::robots::Issue]) -> JsValue {
+    let refused = js_sys::Error::new(&message);
+    let issues: Vec<IssueInfo> = issues.iter().map(IssueInfo::from).collect();
+    if let Ok(json) = serde_json::to_string(&issues) {
+        if let Ok(issues) = js_sys::JSON::parse(&json) {
+            let _ = js_sys::Reflect::set(&refused, &JsValue::from_str("issues"), &issues);
+        }
+    }
+    refused.into()
 }
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);

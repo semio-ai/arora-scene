@@ -333,7 +333,11 @@ function Running({ robot: first }: { robot: Robot }) {
     const along = added.current;
     setRobots((r) => ({
       ...r,
-      [id]: { ...first, pose: { position: [along, 0, 0] } },
+      [id]: {
+        ...first,
+        pose: { position: [along, 0, 0] },
+        repair: repairParam(),
+      },
     }));
     setCurrent(id);
   };
