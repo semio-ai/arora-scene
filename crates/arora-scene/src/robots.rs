@@ -57,6 +57,71 @@ pub struct RobotAsset {
     pub meta: AssetMeta,
     /// Its joints, as the GLB declares them.
     pub joints: Vec<Joint>,
+    /// The defects its GLB had that a repair fixes, and which were repaired.
+    pub issues: Vec<Issue>,
+}
+
+/// A repair a host may ask a load to make: each fixes one defect that makes
+/// renderers disagree about a GLB ([`arora_import`] says what each does).
+/// None is made unasked, so a model that draws wrongly here is a person's to
+/// notice and fix, and a load reports what it found either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repair {
+    /// Node transforms written with `null` components, which Bevy's glTF
+    /// loader rejects, so the load fails without this.
+    NodeTransforms,
+    /// `COLOR_0` attributes that are zero on every vertex, which glTF draws
+    /// black.
+    ZeroVertexColours,
+}
+
+/// A defect a load found in its GLB: which repair fixes it, how many places
+/// it is in, and whether the load made the repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub repair: Repair,
+    pub count: usize,
+    pub repaired: bool,
+}
+
+/// Diagnoses `bytes` and makes the repairs asked for, returning what to load
+/// and what was found. A GLB the diagnosis cannot read is returned as it
+/// was, with nothing found: the load itself says why it fails.
+pub fn repair(bytes: Vec<u8>, repairs: &[Repair]) -> (Vec<u8>, Vec<Issue>) {
+    let options = arora_import::RepairOptions {
+        node_transforms: repairs.contains(&Repair::NodeTransforms),
+        zero_vertex_colours: repairs.contains(&Repair::ZeroVertexColours),
+    };
+    let repaired = match arora_import::repair(&bytes, options) {
+        Ok(repaired) => repaired,
+        Err(error) => {
+            log::warn!("could not diagnose a robot's GLB: {error}");
+            return (bytes, Vec::new());
+        }
+    };
+    let found = [
+        (
+            Repair::NodeTransforms,
+            repaired.diagnosis.node_transforms.len(),
+            options.node_transforms,
+        ),
+        (
+            Repair::ZeroVertexColours,
+            repaired.diagnosis.zero_vertex_colours.len(),
+            options.zero_vertex_colours,
+        ),
+    ];
+    let issues = found
+        .into_iter()
+        .filter(|&(_, count, _)| count > 0)
+        .map(|(repair, count, repaired)| Issue {
+            repair,
+            count,
+            repaired,
+        })
+        .collect();
+    (repaired.bytes.unwrap_or(bytes), issues)
 }
 
 /// A robot to load into an instance.
@@ -90,6 +155,7 @@ impl RobotLoad {
                 glb,
                 meta,
                 joints,
+                issues: Vec::new(),
             },
             pose: None,
         })
@@ -136,6 +202,8 @@ pub enum Outcome {
         /// Its elements, as `(id, name)`: the name is what the author called
         /// the element (a link's `base_link`), empty where unnamed.
         elements: Vec<(String, String)>,
+        /// What its GLB had that a repair fixes.
+        issues: Vec<Issue>,
     },
     /// Not loaded, and why: the GLB failed to load, or a later load into the
     /// same instance replaced it first ([`REPLACED`]), or the instance was
@@ -145,6 +213,8 @@ pub enum Outcome {
         key: Option<String>,
         glb: String,
         error: String,
+        /// What its GLB had that a repair fixes: often why it failed.
+        issues: Vec<Issue>,
     },
 }
 
@@ -393,6 +463,7 @@ pub(crate) fn finish_loads(
             glb: asset.glb.clone(),
             joints: asset.joints.clone(),
             elements: named(&asset.meta),
+            issues: asset.issues.clone(),
         });
         loaded.write(RobotLoaded {
             instance: asset.instance.clone(),
@@ -414,6 +485,7 @@ fn failed(asset: &RobotAsset, error: &str) -> Outcome {
         key: asset.key.clone(),
         glb: asset.glb.clone(),
         error: error.to_string(),
+        issues: asset.issues.clone(),
     }
 }
 
@@ -454,6 +526,7 @@ mod tests {
             glb: glb.into(),
             meta: AssetMeta::default(),
             joints: Vec::new(),
+            issues: Vec::new(),
         }
     }
 

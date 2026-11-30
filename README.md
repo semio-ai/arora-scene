@@ -109,6 +109,18 @@ which backend a page would get.
   robot, so the same file fetched twice is one robot. **Change a robot's bytes
   and its key together**: a key changed ahead of its bytes swaps in the old
   bytes under it.
+- **A GLB is repaired only when asked.** Two defects make a GLB draw
+  differently here than in three.js: node transforms written with `null`
+  components, which this scene refuses, and `COLOR_0` vertex colours that are
+  zero everywhere, which glTF draws black. Every load diagnoses both and
+  reports them as `issues` on its `loaded` or `loadFailed` event (each with
+  the `repair` that fixes it, how many places it is in, and whether it was
+  repaired), and `load`'s `repair` option (`["nodeTransforms",
+  "zeroVertexColours"]`) makes the repairs before the GLB loads. A refused
+  load rejects with a `LoadError` carrying the same `issues`, so a host can
+  offer the repair. A repaired model loaded in place of the same model
+  unrepaired takes a key of its own. `arora-import --diagnose` and its repair
+  flags (in arora-visuals) check and fix stored files the same way.
 - **A different key swaps the robot in its instance.** The new robot loads
   beside the old, which keeps showing; once it has loaded whole it takes the
   old one's place, standing where the old one stood unless the load gives a
@@ -282,7 +294,8 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   animatable that moves it (the `joint` a joint control names), its limits,
   and how it mimics another. It also carries `elements`, each element's id
   with the name its author gave it (`base_link`), so a host that knows a link
-  by name can find its id. `scene.robots` keeps what each event said: a
+  by name can find its id, and `issues`, what its GLB had that a repair
+  fixes. `scene.robots` keeps what each event said: a
   robot's event can come before a page has set its handler. `load`'s promise
   resolves from it.
 - **`ready`**: a robot showing in its `instance` has been drawn as it will
@@ -293,9 +306,9 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   nothing in view is ready at once. `drawn` is false when the scene gave up
   waiting to see it drawn, after 600 frames.
 - **`loadFailed`**: a load into an `instance` that did not finish, with its
-  `key` and the `error`: the GLB could not be loaded, a later load into the
-  same instance replaced it, or the instance was unloaded. `load`'s promise
-  rejects from it.
+  `key`, the `error` and the GLB's `issues`: the GLB could not be loaded, a
+  later load into the same instance replaced it, or the instance was
+  unloaded. `load`'s promise rejects from it, with a `LoadError`.
 
 ### Poses
 

@@ -8,9 +8,10 @@
 //!
 //! **A body is posed from its rest, never from where it last stood.** Its pose
 //! is `rest * motion(value - rest value)`, where `rest` is the transform the
-//! GLB gave it and the rest value is the joint's declared default, which is
-//! the value it was exported at. Accumulating moves onto the current pose
-//! would drift with every write.
+//! GLB gave it and the rest value is the value the joint was exported at: its
+//! animatable's declared default, taken through the joint's mimic when it has
+//! one, since a mimic shares its leader's animatable and so its default.
+//! Accumulating moves onto the current pose would drift with every write.
 
 use std::collections::HashMap;
 
@@ -48,7 +49,9 @@ impl JointBinding {
         Some(Self {
             body,
             rest,
-            rest_value: joint.default,
+            // Not held to the stops: a body exported past them stands
+            // there, and is posed from there.
+            rest_value: mimicked(joint.mimic, joint.default),
             axis: Dir3::new(joint.axis).unwrap_or(Dir3::Y),
             motion,
             mimic: joint.mimic,
@@ -61,10 +64,7 @@ impl JointBinding {
     /// A robot cannot stand past its limits, so a value written past them
     /// poses it at the stop rather than through it.
     pub fn joint_value(&self, value: f32) -> f32 {
-        let value = match self.mimic {
-            Some((multiplier, offset)) => value * multiplier + offset,
-            None => value,
-        };
+        let value = mimicked(self.mimic, value);
         match self.limits {
             Some((min, max)) => value.clamp(min, max),
             None => value,
@@ -103,6 +103,14 @@ impl JointBinding {
                 ..self.rest
             },
         }
+    }
+}
+
+/// The value a joint stands at when the animatable it follows holds `value`.
+fn mimicked(mimic: Option<(f32, f32)>, value: f32) -> f32 {
+    match mimic {
+        Some((multiplier, offset)) => value * multiplier + offset,
+        None => value,
     }
 }
 
@@ -165,6 +173,21 @@ mod tests {
             .translation
             .abs_diff_eq(Vec3::new(1.0, 1.5, 3.0), 1e-6));
         assert_eq!(posed.rotation, rest().rotation);
+    }
+
+    #[test]
+    fn a_mimic_stands_at_rest_at_the_value_its_leader_was_exported_at() {
+        // The exporter bakes the mimic's own value, multiplier * default +
+        // offset, into the GLB; the animatable's default is the leader's.
+        let binding = bind(JointKind::Revolute, -0.035, Some((-1.0, 0.0))).unwrap();
+        assert!((binding.rest_value - 0.035).abs() < 1e-6);
+        let posed = binding.pose(binding.joint_value(-0.035));
+        assert!(
+            posed.rotation.abs_diff_eq(rest().rotation, 1e-6),
+            "{:?} against {:?}",
+            posed.rotation,
+            rest().rotation
+        );
     }
 
     #[test]

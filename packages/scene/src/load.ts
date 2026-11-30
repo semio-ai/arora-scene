@@ -4,8 +4,10 @@ import type {
   ControlCommand,
   FeatureValue,
   GhostOptions,
+  Issue,
   Modifiers,
   Pose,
+  Repair,
   SceneEvent,
   SceneOptions,
   ShownRobot,
@@ -80,6 +82,28 @@ export interface LoadOptions {
    * robot it replaces stood, or at the origin.
    */
   pose?: Pose;
+  /**
+   * The repairs to make to the GLB before it loads. None is made unasked;
+   * the load reports what the GLB had either way (`issues`). A load under a
+   * key already showing changes nothing, so a repaired model loaded in place
+   * of the same model unrepaired takes a key of its own.
+   */
+  repair?: Repair[];
+}
+
+/**
+ * Why a load did not finish, with what its GLB had that a repair fixes: a
+ * load refused for an unrepaired `nodeTransforms` lists it here, so a host
+ * can offer the repair.
+ */
+export class LoadError extends Error {
+  constructor(
+    message: string,
+    readonly issues: Issue[],
+  ) {
+    super(message);
+    this.name = "LoadError";
+  }
 }
 
 /**
@@ -355,7 +379,7 @@ async function start(
           held.robot = robot;
           robots.set(event.instance, robot);
           settled?.resolve();
-        } else settled?.reject(new Error(event.error));
+        } else settled?.reject(new LoadError(event.error, event.issues));
         // With nothing it asked for left unsettled, the instance is no longer
         // loading — said before the handler hears of it, as the robot is.
         if (!held.pending.some((waiting) => !waiting.unloaded))
@@ -466,7 +490,7 @@ async function start(
         waiting.unloaded = true;
       }
     },
-    load(id, glb, { key, pose } = {}) {
+    load(id, glb, { key, pose, repair } = {}) {
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -479,7 +503,7 @@ async function start(
         }
       }
       try {
-        wasm.load(id, glb, JSON.stringify({ key, pose }));
+        wasm.load(id, glb, JSON.stringify({ key, pose, repair }));
       } catch (error) {
         return Promise.reject(error);
       }

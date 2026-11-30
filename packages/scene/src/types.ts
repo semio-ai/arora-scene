@@ -323,7 +323,42 @@ export type SceneEvent =
    * unloaded. Whatever the instance showed before still shows. `load`'s
    * promise rejects from this.
    */
-  | { type: "loadFailed"; instance: string; key?: string; error: string };
+  | {
+      type: "loadFailed";
+      instance: string;
+      key?: string;
+      error: string;
+      /**
+       * What the GLB had that a repair fixes: an unrepaired `nodeTransforms`
+       * is why the scene refuses a GLB.
+       */
+      issues: Issue[];
+    };
+
+/**
+ * A repair `load` can make to a GLB before it loads, each fixing one defect
+ * that makes renderers disagree about a file. None is made unless asked.
+ *
+ * - `nodeTransforms`: node transforms written with `null` components, which
+ *   the scene refuses (three.js draws such a node unrotated). Rebuilt from
+ *   the origin of the joint the node carries.
+ * - `zeroVertexColours`: `COLOR_0` attributes that are zero on every vertex,
+ *   which glTF draws black (three.js ignores them unless a material sets
+ *   `vertexColors`). Dropped.
+ */
+export type Repair = "nodeTransforms" | "zeroVertexColours";
+
+/**
+ * A defect a load found in its GLB: the repair that fixes it, how many
+ * places it is in (nodes, or primitives), and whether this load made the
+ * repair. A host can offer an unrepaired one as a fix for a model that draws
+ * wrongly.
+ */
+export interface Issue {
+  repair: Repair;
+  count: number;
+  repaired: boolean;
+}
 
 /** A robot showing in an instance, as its `loaded` event described it. */
 export interface ShownRobot {
@@ -332,6 +367,8 @@ export interface ShownRobot {
   joints: Joint[];
   /** Each element's id with the name its author gave it, `""` where unnamed. */
   elements: { id: string; name: string }[];
+  /** What its GLB had that a repair fixes; empty for a clean GLB. */
+  issues: Issue[];
 }
 
 /** One of a robot's joints, as its `RobotData` declares it. */
