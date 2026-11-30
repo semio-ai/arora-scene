@@ -329,6 +329,12 @@ export type SceneEvent =
       key?: string;
       error: string;
       /**
+       * Why: `failed` when the GLB could not be loaded; `replaced` or
+       * `unloaded` when a later load into the instance, or its unload, ended
+       * it first.
+       */
+      reason: "failed" | "replaced" | "unloaded";
+      /**
        * What the GLB had that a repair fixes: an unrepaired `nodeTransforms`
        * is why the scene refuses a GLB.
        */

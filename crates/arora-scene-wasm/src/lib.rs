@@ -760,6 +760,9 @@ enum SceneEvent<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<&'a str>,
         error: &'a str,
+        /// Why: `failed` when the GLB could not be loaded, `replaced` or
+        /// `unloaded` when the page's own later request ended it.
+        reason: &'static str,
         /// What its GLB had that a repair fixes: an unrepaired
         /// `nodeTransforms` is why Bevy refuses a GLB.
         issues: Vec<IssueInfo>,
@@ -1015,6 +1018,11 @@ fn emit_events(
                 instance,
                 key: key.as_deref(),
                 error,
+                reason: match error.as_str() {
+                    arora_scene::robots::REPLACED => "replaced",
+                    arora_scene::robots::UNLOADED => "unloaded",
+                    _ => "failed",
+                },
                 issues: issues.iter().map(IssueInfo::from).collect(),
             },
         });

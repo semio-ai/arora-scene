@@ -381,7 +381,14 @@ async function start(
           held.robot = robot;
           robots.set(event.instance, robot);
           settled?.resolve();
-        } else settled?.reject(new LoadError(event.error, event.issues));
+        } else
+          settled?.reject(
+            // Only a GLB the scene could not load is a LoadError; a load the
+            // page's own later request ended is not.
+            event.reason === "failed"
+              ? new LoadError(event.error, event.issues)
+              : new Error(event.error),
+          );
         // With nothing it asked for left unsettled, the instance is no longer
         // loading — said before the handler hears of it, as the robot is.
         if (!held.pending.some((waiting) => !waiting.unloaded))

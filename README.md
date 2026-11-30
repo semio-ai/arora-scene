@@ -306,9 +306,9 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   nothing in view is ready at once. `drawn` is false when the scene gave up
   waiting to see it drawn, after 600 frames.
 - **`loadFailed`**: a load into an `instance` that did not finish, with its
-  `key`, the `error` and the GLB's `issues`: the GLB could not be loaded, a
-  later load into the same instance replaced it, or the instance was
-  unloaded. `load`'s promise rejects from it, with a `LoadError` for a GLB
+  `key`, the `error`, its `reason` (`failed`, `replaced` or `unloaded`) and
+  the GLB's `issues`: the GLB could not be loaded, a later load into the same
+  instance replaced it, or the instance was unloaded. `load`'s promise rejects from it, with a `LoadError` for a GLB
   the scene refused or could not load; a load its instance's unload cancelled
   rejects at once with a plain `Error`.
 
