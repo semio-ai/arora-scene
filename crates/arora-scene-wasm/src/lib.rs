@@ -32,6 +32,7 @@ use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{SceneOptions, ScenePlugin};
 use arora_visuals::active_area::ActiveArea;
 use arora_visuals::annotation::{AnnotationCommand, AnnotationCommands};
+use arora_visuals::camera_input::CameraBindings;
 use arora_visuals::overlay::Overlay;
 use arora_visuals::pick::Picked;
 use arora_visuals::select::Selection;
@@ -102,6 +103,7 @@ enum Request {
     Area(Option<Rect>),
     CancelDrag,
     Modifiers(Modifiers),
+    Inertia(bool),
 }
 
 /// What the floor shows of whatever has sunk below it, as JSON from the page.
@@ -259,6 +261,13 @@ pub fn frame(instances: Vec<String>) {
     wake();
 }
 
+/// Lets camera motion slow to a stop after the input ends, or stop with it.
+#[wasm_bindgen]
+pub fn set_inertia(on: bool) {
+    REQUESTS.lock().unwrap().push(Request::Inertia(on));
+    wake();
+}
+
 /// Sets the theme: `"dark"` or `"light"`.
 #[wasm_bindgen]
 pub fn set_theme(theme: &str) -> Result<(), JsValue> {
@@ -359,6 +368,7 @@ fn take_requests(
     mut drags: ResMut<GizmoDrags>,
     mut modifiers: ResMut<Modifiers>,
     cameras: Query<Entity, With<arora_scene::OrbitCamera>>,
+    mut bindings: Query<&mut CameraBindings, With<arora_scene::OrbitCamera>>,
     mut commands: Commands,
 ) {
     for request in std::mem::take(&mut *REQUESTS.lock().unwrap()) {
@@ -383,6 +393,11 @@ fn take_requests(
             Request::CancelDrag => drags.cancel_drag(),
             Request::Modifiers(held) => {
                 modifiers.set_if_neq(held);
+            }
+            Request::Inertia(on) => {
+                for mut camera in &mut bindings {
+                    camera.inertia = on;
+                }
             }
         }
     }
@@ -413,9 +428,32 @@ struct Options {
     pitch: Option<f32>,
     /// The camera's starting yaw about the model, in radians.
     angle: Option<f32>,
+    /// Let camera motion slow to a stop after its input ends. Off when absent.
+    inertia: bool,
     #[cfg(feature = "bench")]
     #[serde(flatten)]
     bench: bench::Options,
+}
+
+impl Options {
+    /// The scene's starting settings, before the browser's benchmark overrides.
+    fn scene_options(&self) -> SceneOptions {
+        SceneOptions {
+            shadows: self.shadows.unwrap_or(true),
+            theme: match self.theme.as_deref() {
+                Some("light") => Theme::Light,
+                _ => Theme::Dark,
+            },
+            environment: match self.environment.as_deref() {
+                Some("sky") => Environment::Sky,
+                _ => Environment::Plain,
+            },
+            pitch: self.pitch.unwrap_or(SceneOptions::default().pitch),
+            angle: self.angle.unwrap_or(SceneOptions::default().angle),
+            inertia: self.inertia,
+            ..default()
+        }
+    }
 }
 
 pub(crate) fn now() -> f64 {
@@ -538,19 +576,8 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_plugins(ScenePlugin)
     .insert_resource(SceneOptions {
         still,
-        shadows: opts.shadows.unwrap_or(true),
         gizmo,
-        theme: match opts.theme.as_deref() {
-            Some("light") => Theme::Light,
-            _ => Theme::Dark,
-        },
-        environment: match opts.environment.as_deref() {
-            Some("sky") => Environment::Sky,
-            _ => Environment::Plain,
-        },
-        pitch: opts.pitch.unwrap_or(SceneOptions::default().pitch),
-        angle: opts.angle.unwrap_or(SceneOptions::default().angle),
-        ..default()
+        ..opts.scene_options()
     })
     .insert_resource(below)
     .add_systems(Startup, keep_waker)
@@ -1079,6 +1106,28 @@ fn emit_events(
 mod tests {
     use super::*;
 
+    #[test]
+    fn inertia_option_sets_the_spawned_camera() {
+        for (json, expected) in [
+            ("{}", false),
+            (r#"{"inertia":true}"#, true),
+            (r#"{"inertia":false}"#, false),
+        ] {
+            let options: Options = serde_json::from_str(json).unwrap();
+            let mut app = App::new();
+            app.insert_resource(options.scene_options())
+                .init_resource::<Assets<Image>>()
+                .add_systems(Startup, arora_scene::setup);
+            app.update();
+            let bindings = app
+                .world_mut()
+                .query_filtered::<&CameraBindings, With<arora_scene::OrbitCamera>>()
+                .single(app.world())
+                .unwrap();
+            assert_eq!(bindings.inertia, expected, "{json}");
+        }
+    }
+
     /// A load ending — replaced, unloaded or loaded — leaves the bytes of
     /// the same robot for another load still waiting to read them, and the
     /// bytes go once the last load of them ends.
@@ -1135,6 +1184,25 @@ mod tests {
         /// The page's queues are the module's, one each, so tests that go
         /// through them take turns.
         static PAGE: Mutex<()> = Mutex::new(());
+
+        #[test]
+        fn inertia_setter_changes_only_the_orbit_camera() {
+            let mut page = Page::new();
+            let world = page.app.world_mut();
+            let camera = world
+                .query_filtered::<Entity, With<OrbitCamera>>()
+                .single(world)
+                .unwrap();
+            world.entity_mut(camera).insert(CameraBindings::default());
+            let other = world.spawn(CameraBindings::default()).id();
+            for on in [true, false] {
+                set_inertia(on);
+                page.app.update();
+                let world = page.app.world();
+                assert_eq!(world.get::<CameraBindings>(camera).unwrap().inertia, on);
+                assert!(!world.get::<CameraBindings>(other).unwrap().inertia);
+            }
+        }
 
         const KEY: &str = "goal";
 
