@@ -1,0 +1,662 @@
+//! A host's face requests and the state confirmed by the render-only layer.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use arora_scene::robots::{RobotAsset, RobotRequestSystems};
+use arora_visuals::instance::{EntityInstance, InstanceIndex, InstanceSystems};
+use arora_visuals::meta::AssetMeta;
+use bevy::camera::RenderTarget;
+use bevy::ecs::message::MessageCursor;
+use bevy::prelude::*;
+use bevy::window::RequestRedraw;
+use vizij_face_layer::{FaceCommand, FaceEvent, FaceLayerPlugin, FaceLayerSystems, FaceValue};
+
+/// Main content uses zero and mounted content uses one. Shared view aids and
+/// masks occupy every layer from 31 upward; face content stays below them.
+const FIRST_FACE_LAYER: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContentKind {
+    Robot,
+    Face,
+}
+
+/// Rebuilt from live content before a frame's ordered host requests, then
+/// updated as those requests claim or release an id.
+#[derive(Resource, Default)]
+pub(crate) struct Namespace(HashMap<String, ContentKind>);
+
+impl Namespace {
+    pub(crate) fn for_frame<'a>(robots: impl IntoIterator<Item = &'a str>, faces: &Faces) -> Self {
+        let mut ids: HashMap<_, _> = robots
+            .into_iter()
+            .map(|id| (id.to_owned(), ContentKind::Robot))
+            .collect();
+        for (id, face) in &faces.0 {
+            if face.reserved {
+                ids.entry(id.clone()).or_insert(ContentKind::Face);
+            }
+        }
+        Self(ids)
+    }
+
+    pub(crate) fn kind(&self, id: &str) -> Option<ContentKind> {
+        self.0.get(id).copied()
+    }
+
+    pub(crate) fn claim(&mut self, id: &str, kind: ContentKind) -> Result<(), String> {
+        if self.kind(id).is_some_and(|held| held != kind) {
+            return Err(format!(
+                "{id:?} already names another kind of scene content"
+            ));
+        }
+        self.0.insert(id.to_owned(), kind);
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, id: &str, kind: ContentKind) -> bool {
+        if self.kind(id) != Some(kind) {
+            return false;
+        }
+        self.0.remove(id);
+        true
+    }
+}
+
+/// The same shared parse the layer starts with, before a new request can
+/// replace a pending load. The layer still owns normalization and rendering.
+pub(crate) fn validate(glb: &[u8]) -> anyhow::Result<()> {
+    let meta = AssetMeta::from_glb_bytes(glb)?;
+    anyhow::ensure!(
+        !meta.elements.is_empty(),
+        "the GLB has no RobotData elements"
+    );
+    Ok(())
+}
+
+pub(crate) enum FaceRequest {
+    Load { face: String, glb: Vec<u8> },
+    Unload(String),
+    Rejected { face: String, error: String },
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct FaceRequests(pub Vec<FaceRequest>);
+
+/// The screen-derived desired targets. Changes request another frame, so a
+/// target discovered after instance derivation reaches the next intake.
+#[derive(Resource, Default)]
+pub(crate) struct FaceTargets(pub HashMap<String, Handle<Image>>);
+
+pub(crate) enum FaceOutcome {
+    Loaded {
+        face: String,
+        animatables: Vec<(String, String)>,
+    },
+    Failed {
+        face: String,
+        error: String,
+    },
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct FaceOutcomes(pub Vec<FaceOutcome>);
+
+#[derive(Default)]
+struct FaceSlot {
+    reserved: bool,
+    attempts: VecDeque<Attempt>,
+}
+
+struct Attempt {
+    sent: bool,
+    result: Option<LoadResult>,
+}
+
+enum LoadResult {
+    Loaded(Vec<(String, String)>),
+    Failed(String),
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct Faces(HashMap<String, FaceSlot>);
+
+struct FaceRead {
+    root: Entity,
+    indexed: bool,
+    active: bool,
+    target: Option<Handle<Image>>,
+    values: HashMap<String, HashMap<String, FaceValue>>,
+}
+
+thread_local! {
+    /// Updated after the layer's intake and application, without queuing a
+    /// request or copying its entire value table for each reader.
+    static READS: RefCell<HashMap<String, FaceRead>> = RefCell::default();
+}
+
+pub(crate) fn value(face: &str, target: &str, feature: Option<&str>) -> Option<FaceValue> {
+    READS.with(|reads| {
+        reads
+            .borrow()
+            .get(face)?
+            .values
+            .get(target)?
+            .get(feature.unwrap_or(""))
+            .copied()
+    })
+}
+
+pub(crate) fn on_target(face: &str, target: &Handle<Image>) -> bool {
+    READS.with(|reads| {
+        reads
+            .borrow()
+            .get(face)
+            .is_some_and(|read| read.indexed && read.active && read.target.as_ref() == Some(target))
+    })
+}
+
+/// A mount adapter writes the complete desired-target map in this set, after
+/// the instance's screen surfaces have been derived.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FaceTargetSystems;
+
+pub(crate) struct FacesPlugin;
+
+impl Plugin for FacesPlugin {
+    fn build(&self, app: &mut App) {
+        // This plugin is installed before DefaultPlugins, since the layer
+        // registers an independent memory source before AssetPlugin builds.
+        app.add_plugins(FaceLayerPlugin {
+            first_layer: FIRST_FACE_LAYER,
+        })
+        .init_resource::<Namespace>()
+        .init_resource::<Faces>()
+        .init_resource::<FaceRequests>()
+        .init_resource::<FaceTargets>()
+        .init_resource::<FaceOutcomes>()
+        .add_message::<RequestRedraw>()
+        .configure_sets(Update, FaceTargetSystems.after(InstanceSystems::Derive))
+        .add_systems(PreUpdate, forward_requests.after(RobotRequestSystems))
+        .add_systems(Update, observe_layer.after(FaceLayerSystems))
+        .add_systems(Update, wake_for_targets.after(FaceTargetSystems));
+    }
+}
+
+fn forward_requests(world: &mut World) {
+    let requests = std::mem::take(&mut world.resource_mut::<FaceRequests>().0);
+    let mut reloaded = HashSet::new();
+    for request in requests {
+        match request {
+            FaceRequest::Load { face, glb } => {
+                let replacing_pending =
+                    world.resource::<Faces>().0.get(&face).is_some_and(|slot| {
+                        slot.attempts
+                            .iter()
+                            .any(|attempt| attempt.sent && attempt.result.is_none())
+                    });
+                if replacing_pending {
+                    // A refused new load must not overtake the previous
+                    // pending outcome. Cancel that pending producer first.
+                    world.write_message(FaceCommand::Unload { face: face.clone() });
+                }
+                let mut faces = world.resource_mut::<Faces>();
+                let slot = faces.0.entry(face.clone()).or_default();
+                slot.reserved = true;
+                slot.attempts.push_back(Attempt {
+                    sent: true,
+                    result: None,
+                });
+                reloaded.insert(face.clone());
+                world.write_message(FaceCommand::Load { face, glb });
+            }
+            FaceRequest::Unload(face) => {
+                if let Some(slot) = world.resource_mut::<Faces>().0.get_mut(&face) {
+                    slot.reserved = false;
+                    world.write_message(FaceCommand::Unload { face });
+                }
+            }
+            FaceRequest::Rejected { face, error } => {
+                world
+                    .resource_mut::<Faces>()
+                    .0
+                    .entry(face)
+                    .or_default()
+                    .attempts
+                    .push_back(Attempt {
+                        sent: false,
+                        result: Some(LoadResult::Failed(error)),
+                    });
+            }
+        }
+    }
+    let wanted = &world.resource::<FaceTargets>().0;
+    let targets: Vec<_> = world
+        .resource::<Faces>()
+        .0
+        .iter()
+        .filter(|(_, slot)| slot.reserved)
+        .filter_map(|(face, _)| {
+            let target = wanted.get(face).cloned();
+            let changed = READS.with(|reads| {
+                reads
+                    .borrow()
+                    .get(face)
+                    .and_then(|read| read.target.as_ref())
+                    != target.as_ref()
+            });
+            (changed || reloaded.contains(face)).then(|| (face.clone(), target))
+        })
+        .collect();
+    for (face, target) in targets {
+        world.write_message(FaceCommand::SetTarget { face, target });
+    }
+}
+
+struct ActualFace {
+    root: Entity,
+    indexed: bool,
+    active: bool,
+    target: Option<Handle<Image>>,
+}
+
+fn actual_faces(world: &World) -> HashMap<String, ActualFace> {
+    let index = world.resource::<InstanceIndex>();
+    world
+        .resource::<Faces>()
+        .0
+        .keys()
+        .filter_map(|face| {
+            let root = index.current(face)?;
+            // An id released by an unload may already belong to a robot.
+            if world.get::<RobotAsset>(root).is_some() {
+                return None;
+            }
+            let instance = world.get::<EntityInstance>(root)?;
+            let target = match world.get::<RenderTarget>(instance.camera) {
+                Some(RenderTarget::Image(target)) => Some(target.handle.clone()),
+                _ => None,
+            };
+            Some((
+                face.clone(),
+                ActualFace {
+                    root,
+                    indexed: instance.bindings.indexed,
+                    active: world
+                        .get::<Camera>(instance.camera)
+                        .is_some_and(|camera| camera.is_active),
+                    target,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn observe_layer(
+    world: &mut World,
+    mut commands: Local<MessageCursor<FaceCommand>>,
+    mut events: Local<MessageCursor<FaceEvent>>,
+) {
+    // Read only value messages: cloning Load would copy the GLB a second time.
+    // The host orders value intake before FaceLayerSystems, after its loads.
+    let writes: Vec<_> = commands
+        .read(world.resource::<Messages<FaceCommand>>())
+        .filter_map(|command| match command {
+            FaceCommand::SetValue {
+                face,
+                target,
+                feature,
+                value,
+            } => Some((face.clone(), target.clone(), feature.clone(), *value)),
+            _ => None,
+        })
+        .collect();
+    let outcomes: Vec<_> = events
+        .read(world.resource::<Messages<FaceEvent>>())
+        .map(|event| match event {
+            FaceEvent::Loaded { face, animatables } => {
+                (face.clone(), LoadResult::Loaded(animatables.clone()))
+            }
+            FaceEvent::LoadFailed { face, error } => {
+                (face.clone(), LoadResult::Failed(error.clone()))
+            }
+        })
+        .collect();
+    let actual = actual_faces(world);
+    READS.with(|reads| {
+        let mut reads = reads.borrow_mut();
+        reads.retain(|face, _| actual.contains_key(face));
+        for (face, now) in &actual {
+            let read = reads.entry(face.clone()).or_insert_with(|| FaceRead {
+                root: now.root,
+                indexed: now.indexed,
+                active: now.active,
+                target: now.target.clone(),
+                values: HashMap::new(),
+            });
+            if read.root != now.root {
+                read.values.clear();
+                read.root = now.root;
+            }
+            read.indexed = now.indexed;
+            read.active = now.active;
+            read.target.clone_from(&now.target);
+        }
+        for (face, target, feature, value) in writes {
+            if let Some(read) = reads.get_mut(&face) {
+                read.values
+                    .entry(target)
+                    .or_default()
+                    .insert(feature.unwrap_or_default(), value);
+            }
+        }
+    });
+    let mut settled = Vec::new();
+    let mut faces = world.resource_mut::<Faces>();
+    for (face, result) in outcomes {
+        if let Some(slot) = faces.0.get_mut(&face) {
+            if let Some(attempt) = slot
+                .attempts
+                .iter_mut()
+                .find(|attempt| attempt.sent && attempt.result.is_none())
+            {
+                attempt.result = Some(result);
+            }
+        }
+    }
+    for (face, slot) in &mut faces.0 {
+        while slot
+            .attempts
+            .front()
+            .is_some_and(|attempt| attempt.result.is_some())
+        {
+            match slot.attempts.pop_front().unwrap().result.unwrap() {
+                LoadResult::Loaded(animatables) => settled.push(FaceOutcome::Loaded {
+                    face: face.clone(),
+                    animatables,
+                }),
+                LoadResult::Failed(error) => settled.push(FaceOutcome::Failed {
+                    face: face.clone(),
+                    error,
+                }),
+            }
+        }
+        if !actual.contains_key(face) && slot.attempts.is_empty() {
+            slot.reserved = false;
+        }
+    }
+    faces.0.retain(|face, slot| {
+        slot.reserved || !slot.attempts.is_empty() || actual.contains_key(face)
+    });
+    world.resource_mut::<FaceOutcomes>().0.extend(settled);
+}
+
+fn wake_for_targets(
+    targets: Res<FaceTargets>,
+    mut previous: Local<HashMap<String, Handle<Image>>>,
+    mut redraw: MessageWriter<RequestRedraw>,
+) {
+    if *previous != targets.0 {
+        previous.clone_from(&targets.0);
+        redraw.write(RequestRedraw);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use bevy::asset::io::AssetSourceBuilder;
+    use bevy::asset::AssetMetaCheck;
+    use bevy::render::render_resource::TextureFormat;
+    use serde_json::json;
+
+    fn app() -> App {
+        READS.with(|reads| reads.borrow_mut().clear());
+        let mut app = App::new();
+        app.register_asset_source(
+            "host-model",
+            AssetSourceBuilder::new(|| {
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                })
+            }),
+        );
+        app.add_plugins((
+            MinimalPlugins,
+            FacesPlugin,
+            AssetPlugin {
+                meta_check: AssetMetaCheck::Never,
+                ..default()
+            },
+            bevy::transform::TransformPlugin,
+            bevy::image::ImagePlugin::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::world_serialization::WorldSerializationPlugin,
+            bevy::scene::ScenePlugin,
+            bevy::gltf::GltfPlugin::default(),
+        ))
+        .init_asset::<StandardMaterial>();
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn face_glb() -> Vec<u8> {
+        let fixed = |value: serde_json::Value| json!({"animated": false, "value": value});
+        let mut json = serde_json::to_vec(&json!({
+            "asset": {"version": "2.0"},
+            "extensionsUsed": ["RobotData"],
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"name": "root", "children": [1], "extensions": {"RobotData": {
+                    "id": "root", "name": "Root", "type": "group",
+                    "rootBounds": {"center": {"x": 0.0, "y": 0.0}, "size": {"x": 4.0, "y": 2.0}}
+                }}},
+                {"name": "shape", "extensions": {"RobotData": {
+                    "id": "shape", "name": "Shape", "type": "rectangle", "material": "basic",
+                    "features": {
+                        "translation.x": {"animated": true, "value": {
+                            "id": "slide", "name": "Slide", "type": "number", "default": 0.0
+                        }},
+                        "width": fixed(json!(1.0)), "height": fixed(json!(0.5)),
+                        "fillColor": fixed(json!({"r": 0.2, "g": 0.7, "b": 1.0}))
+                    }
+                }}}
+            ]
+        }))
+        .unwrap();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((20 + json.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb
+    }
+
+    fn load(app: &mut App, face: &str) {
+        app.world_mut()
+            .resource_mut::<FaceRequests>()
+            .0
+            .push(FaceRequest::Load {
+                face: face.into(),
+                glb: face_glb(),
+            });
+    }
+
+    fn wait_loaded(app: &mut App, face: &str) -> Entity {
+        for _ in 0..1000 {
+            app.update();
+            if let Some(root) = app.world().resource::<InstanceIndex>().current(face) {
+                if app
+                    .world()
+                    .get::<EntityInstance>(root)
+                    .is_some_and(|instance| instance.bindings.indexed)
+                {
+                    return root;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("synthetic face did not finish indexing");
+    }
+
+    fn target(app: &mut App) -> Handle<Image> {
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                120,
+                80,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ))
+    }
+
+    #[test]
+    fn reads_confirm_received_values_and_the_actual_bound_node_changes() {
+        let mut app = app();
+        let glb = face_glb();
+        validate(&glb).unwrap();
+        load(&mut app, "face");
+        app.update();
+        app.world_mut().write_message(FaceCommand::SetValue {
+            face: "face".into(),
+            target: "slide".into(),
+            feature: None,
+            value: FaceValue::Scalar(0.3),
+        });
+        assert_eq!(value("face", "slide", None), None, "queued is not received");
+        let root = wait_loaded(&mut app, "face");
+        assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.3)));
+        let instance = app.world().get::<EntityInstance>(root).unwrap();
+        assert!(!instance.ready, "indexing is not a GPU drawing claim");
+        let shape = instance.bindings.elements["shape"].node;
+        assert_eq!(
+            app.world().get::<Transform>(shape).unwrap().translation.x,
+            0.3
+        );
+        app.update();
+        assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.3)));
+    }
+
+    #[test]
+    fn the_actual_face_target_is_set_and_cleared() {
+        let mut app = app();
+        let image = target(&mut app);
+        app.world_mut()
+            .resource_mut::<FaceTargets>()
+            .0
+            .insert("face".into(), image.clone());
+        load(&mut app, "face");
+        let root = wait_loaded(&mut app, "face");
+        assert!(on_target("face", &image));
+        let camera = app.world().get::<EntityInstance>(root).unwrap().camera;
+        assert!(matches!(app.world().get::<RenderTarget>(camera),
+            Some(RenderTarget::Image(target)) if target.handle == image));
+        app.world_mut().resource_mut::<FaceTargets>().0.clear();
+        app.update();
+        assert!(!on_target("face", &image));
+        assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
+        assert!(matches!(
+            app.world().get::<RenderTarget>(camera),
+            Some(RenderTarget::None { .. })
+        ));
+    }
+
+    #[test]
+    fn unload_clears_confirmed_face_reads_and_releases_its_namespace() {
+        let mut app = app();
+        load(&mut app, "face");
+        let root = wait_loaded(&mut app, "face");
+        let namespace = Namespace::for_frame([], app.world().resource::<Faces>());
+        assert_eq!(namespace.kind("face"), Some(ContentKind::Face));
+        app.world_mut().write_message(FaceCommand::SetValue {
+            face: "face".into(),
+            target: "slide".into(),
+            feature: None,
+            value: FaceValue::Scalar(0.2),
+        });
+        app.update();
+        assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.2)));
+        app.world_mut()
+            .resource_mut::<FaceRequests>()
+            .0
+            .push(FaceRequest::Unload("face".into()));
+        app.update();
+        assert!(app.world().get_entity(root).is_err());
+        assert_eq!(value("face", "slide", None), None);
+        let mut namespace = Namespace::for_frame([], app.world().resource::<Faces>());
+        assert_eq!(namespace.kind("face"), None);
+        namespace.claim("face", ContentKind::Robot).unwrap();
+        assert!(namespace.claim("face", ContentKind::Face).is_err());
+        assert!(!namespace.release("face", ContentKind::Face));
+        assert!(namespace.release("face", ContentKind::Robot));
+        namespace.claim("face", ContentKind::Face).unwrap();
+    }
+
+    #[test]
+    fn replacing_a_pending_face_settles_the_old_attempt_before_the_new_one() {
+        let mut app = app();
+        load(&mut app, "face");
+        load(&mut app, "face");
+        wait_loaded(&mut app, "face");
+        let outcomes = &app.world().resource::<FaceOutcomes>().0;
+        assert!(matches!(outcomes.as_slice(), [
+            FaceOutcome::Failed {face: first, ..},
+            FaceOutcome::Loaded {face: second, ..},
+        ] if first == "face" && second == "face"));
+    }
+
+    #[test]
+    fn an_owned_rejection_does_not_overtake_an_earlier_producer_attempt() {
+        let mut app = app();
+        load(&mut app, "face");
+        app.world_mut()
+            .resource_mut::<FaceRequests>()
+            .0
+            .push(FaceRequest::Rejected {
+                face: "face".into(),
+                error: "a later request was refused".into(),
+            });
+        wait_loaded(&mut app, "face");
+        let outcomes = &app.world().resource::<FaceOutcomes>().0;
+        assert!(matches!(outcomes.as_slice(), [
+            FaceOutcome::Loaded {face: first, ..},
+            FaceOutcome::Failed {face: second, error},
+        ] if first == "face" && second == "face" && error == "a later request was refused"));
+    }
+
+    #[derive(Resource)]
+    struct DiscoveredTarget(Handle<Image>);
+
+    #[test]
+    fn a_target_discovered_after_derivation_requests_the_next_intake() {
+        let mut app = app();
+        let image = target(&mut app);
+        app.insert_resource(DiscoveredTarget(image.clone()))
+            .add_systems(
+                Update,
+                (|image: Res<DiscoveredTarget>, mut targets: ResMut<FaceTargets>| {
+                    targets.0.insert("face".into(), image.0.clone());
+                })
+                .in_set(FaceTargetSystems),
+            );
+        load(&mut app, "face");
+        app.update();
+        assert!(!on_target("face", &image), "not a late producer command");
+        assert!(app
+            .world_mut()
+            .resource_mut::<Messages<RequestRedraw>>()
+            .drain()
+            .next()
+            .is_some());
+        wait_loaded(&mut app, "face");
+        assert!(on_target("face", &image));
+    }
+}
