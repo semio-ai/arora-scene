@@ -282,7 +282,7 @@ impl Plugin for AuroraPlugin {
                 Update,
                 (
                     show_at_night.run_if(resource_changed::<Stage>),
-                    tint.run_if(resource_changed::<Aurora>.or(resource_changed::<Stage>)),
+                    tint.run_if(resource_changed::<Aurora>.or_eager(resource_changed::<Stage>)),
                     bound.run_if(resource_changed::<Aurora>),
                 ),
             );
