@@ -272,13 +272,15 @@ pub fn set_theme(theme: &str) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// Sets the environment: `"plain"`, the ground colour all the way up, or
-/// `"sky"`, which under the dark theme shows the aurora.
+/// Sets the environment: `"plain"`, the ground colour all the way up,
+/// `"sky"`, which under the dark theme shows the aurora, or `"stillSky"`,
+/// the same sky with its aurora held still.
 #[wasm_bindgen]
 pub fn set_environment(environment: &str) -> Result<(), JsValue> {
     let environment = match environment {
         "plain" => Environment::Plain,
         "sky" => Environment::Sky,
+        "stillSky" => Environment::StillSky,
         other => return Err(error(format!("unknown environment {other:?}"))),
     };
     REQUESTS
@@ -546,6 +548,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         },
         environment: match opts.environment.as_deref() {
             Some("sky") => Environment::Sky,
+            Some("stillSky") => Environment::StillSky,
             _ => Environment::Plain,
         },
         pitch: opts.pitch.unwrap_or(SceneOptions::default().pitch),

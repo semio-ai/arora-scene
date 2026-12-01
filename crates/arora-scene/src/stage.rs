@@ -104,6 +104,8 @@ pub enum Environment {
     Plain,
     /// A day sky under a light theme, a night sky with stars under a dark one.
     Sky,
+    /// The same sky, with its aurora held at time zero instead of animated.
+    StillSky,
 }
 
 /// What the rig is fixed to.
@@ -283,7 +285,7 @@ fn sky_for(environment: Environment, look: &Look) -> SkyUniform {
             midpoint: 0.5,
             ..default()
         },
-        Environment::Sky => SkyUniform {
+        Environment::Sky | Environment::StillSky => SkyUniform {
             zenith: linear(look.zenith),
             horizon: linear(look.horizon),
             ground,
@@ -682,7 +684,7 @@ fn stage_keys(keys: Res<ButtonInput<KeyCode>>, mut stage: ResMut<Stage>) {
     if keys.just_pressed(KeyCode::KeyE) {
         stage.environment = match stage.environment {
             Environment::Plain => Environment::Sky,
-            Environment::Sky => Environment::Plain,
+            Environment::Sky | Environment::StillSky => Environment::Plain,
         };
     }
     if keys.just_pressed(KeyCode::KeyL) {
@@ -964,7 +966,7 @@ mod tests {
     /// it: the clear, the dome's lower half and the floor all agree.
     #[test]
     fn every_look_shares_one_ground() {
-        for environment in [Environment::Plain, Environment::Sky] {
+        for environment in [Environment::Plain, Environment::Sky, Environment::StillSky] {
             for theme in [Theme::Dark, Theme::Light] {
                 let (mut world, main, _) = world(stage(environment, Lighting::World, theme));
                 world.run_system_once(apply_look).unwrap();
@@ -983,6 +985,21 @@ mod tests {
                     "{environment:?} {theme:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn still_sky_uses_the_same_sky_as_sky() {
+        let palette = Palette::default();
+        for theme in [Theme::Dark, Theme::Light] {
+            let look = palette.look(theme);
+            let moving = sky_for(Environment::Sky, look);
+            let held = sky_for(Environment::StillSky, look);
+            assert_eq!(held.zenith, moving.zenith);
+            assert_eq!(held.horizon, moving.horizon);
+            assert_eq!(held.ground, moving.ground);
+            assert_eq!(held.stars, moving.stars);
+            assert_eq!(held.midpoint, moving.midpoint);
         }
     }
 
