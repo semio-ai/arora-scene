@@ -317,9 +317,7 @@ mod tests {
              "extensions":{"RobotData":{"id":"head","type":"body"}}}
         ]});
         let mut chunk = serde_json::to_vec(&json).unwrap();
-        while chunk.len() % 4 != 0 {
-            chunk.push(b' ');
-        }
+        chunk.resize(chunk.len().div_ceil(4) * 4, b' ');
         let mut bytes = b"glTF".to_vec();
         bytes.extend_from_slice(&2u32.to_le_bytes());
         bytes.extend_from_slice(&(20 + chunk.len() as u32).to_le_bytes());
