@@ -6,12 +6,11 @@
 //! source of truth, as it is for every other feature, so a value written by a
 //! device and one written by a dragged control land the same way.
 //!
-//! **A body is posed from its rest, never from where it last stood.** Its pose
-//! is `rest * motion(value - rest value)`, where `rest` is the transform the
-//! GLB gave it and the rest value is the value the joint was exported at: its
-//! animatable's declared default, taken through the joint's mimic when it has
-//! one, since a mimic shares its leader's animatable and so its default.
-//! Accumulating moves onto the current pose would drift with every write.
+//! **A joint is posed from zero, never from where it last stood.** RobotData
+//! names the motion node: its parent carries the joint origin and its child
+//! carries the body transform. Exported motion and animatable defaults do not
+//! define zero. Writes replace motion on that node, including values beyond
+//! the declared limits; limits guide controls rather than constrain rendering.
 
 use std::collections::HashMap;
 
@@ -24,9 +23,9 @@ use crate::robot::{Joint, JointKind};
 #[derive(Clone, Debug)]
 pub struct JointBinding {
     pub body: Entity,
-    /// The body's transform as the GLB placed it.
+    /// The motion node's zero frame (identity for a RobotData joint).
     pub rest: Transform,
-    /// The joint's value at `rest`.
+    /// Zero in the motion frame; independent of animatable defaults.
     pub rest_value: f32,
     /// The axis the body turns about or slides along, in its own frame.
     pub axis: Dir3,
@@ -34,11 +33,6 @@ pub struct JointBinding {
     /// A mimic joint stands at `value * multiplier + offset` of the
     /// animatable it follows.
     pub mimic: Option<(f32, f32)>,
-    /// The stops a limited joint's animatable holds to, `(min, max)`; `None`
-    /// for a joint that turns without end. They are the animatable's, which
-    /// a mimic shares with its leader, so they bound the value the animatable
-    /// holds, before the mimic maps it.
-    pub limits: Option<(f32, f32)>,
 }
 
 impl JointBinding {
@@ -51,26 +45,15 @@ impl JointBinding {
         Some(Self {
             body,
             rest,
-            // Not held to the stops: a body exported past them stands
-            // there, and is posed from there.
-            rest_value: mimicked(joint.mimic, joint.default),
+            rest_value: 0.0,
             axis: Dir3::new(joint.axis).unwrap_or(Dir3::Y),
             motion,
             mimic: joint.mimic,
-            limits: joint.is_limited().then_some((joint.min, joint.max)),
         })
     }
 
-    /// The value this joint stands at when its animatable holds `value`:
-    /// held to the animatable's stops, then the mimic's scale and offset
-    /// applied. A robot cannot stand past its limits, so a value written past
-    /// them poses it at the stop rather than through it, and a mimic stands
-    /// where its leader at that stop puts it.
+    /// Apply the mimic relation without changing the value to fit limits.
     pub fn joint_value(&self, value: f32) -> f32 {
-        let value = match self.limits {
-            Some((min, max)) => value.clamp(min, max),
-            None => value,
-        };
         mimicked(self.mimic, value)
     }
 
@@ -134,6 +117,7 @@ mod tests {
             kind,
             axis: Vec3::Z,
             child_node: 0,
+            node_name: "joint".into(),
             child: "body".into(),
             animatable: Some("value".into()),
             mimic,
@@ -153,9 +137,9 @@ mod tests {
     }
 
     #[test]
-    fn a_body_stands_at_rest_at_the_value_it_was_exported_at() {
+    fn a_default_does_not_define_the_motion_zero() {
         let binding = bind(JointKind::Revolute, 0.3, None).unwrap();
-        assert_eq!(binding.pose(0.3), rest());
+        assert_eq!(binding.pose(0.0), rest());
     }
 
     #[test]
@@ -179,18 +163,12 @@ mod tests {
     }
 
     #[test]
-    fn a_mimic_stands_at_rest_at_the_value_its_leader_was_exported_at() {
-        // The exporter bakes the mimic's own value, multiplier * default +
-        // offset, into the GLB; the animatable's default is the leader's.
+    fn a_mimic_poses_its_own_value_from_zero() {
         let binding = bind(JointKind::Revolute, -0.035, Some((-1.0, 0.0))).unwrap();
-        assert!((binding.rest_value - 0.035).abs() < 1e-6);
         let posed = binding.pose(binding.joint_value(-0.035));
-        assert!(
-            posed.rotation.abs_diff_eq(rest().rotation, 1e-6),
-            "{:?} against {:?}",
-            posed.rotation,
-            rest().rotation
-        );
+        assert!(posed
+            .rotation
+            .abs_diff_eq(rest().rotation * Quat::from_rotation_z(0.035), 1e-6));
     }
 
     #[test]
@@ -200,28 +178,24 @@ mod tests {
     }
 
     #[test]
-    fn a_limited_joint_holds_its_animatable_to_the_stops_before_the_mimic() {
+    fn out_of_range_writes_are_preserved_before_the_mimic() {
         let plain = bind(JointKind::Revolute, 0.0, None).unwrap();
-        assert_eq!(plain.joint_value(2.0), 1.0);
-        assert_eq!(plain.joint_value(-3.0), -1.0);
-        // The stops are the leader's, shared through the animatable: 0.8 is
-        // within them, and the mimic stands where 0.8 puts it, -1.5, though
-        // that is past the leader's own stop; 2.0 is held to 1.0 first.
+        assert_eq!(plain.joint_value(2.0), 2.0);
+        assert_eq!(plain.joint_value(-3.0), -3.0);
         let mimic = bind(JointKind::Revolute, 0.0, Some((-2.0, 0.1))).unwrap();
         assert!((mimic.joint_value(0.8) - -1.5).abs() < 1e-6);
-        assert!((mimic.joint_value(2.0) - -1.9).abs() < 1e-6);
+        assert!((mimic.joint_value(2.0) - -3.9).abs() < 1e-6);
     }
 
     #[test]
-    fn a_mimic_exported_past_its_leaders_stop_stands_at_rest_at_the_default() {
-        // A slide that follows at twice its leader, whose stops are [0, 0.04]
-        // and whose default is at the top one: exported at 0.08.
-        let mut leader = joint(JointKind::Prismatic, 0.04, Some((2.0, 0.0)));
-        leader.min = 0.0;
-        leader.max = 0.04;
-        let binding = JointBinding::new(&leader, Entity::PLACEHOLDER, rest()).unwrap();
-        assert!((binding.rest_value - 0.08).abs() < 1e-6);
-        assert_eq!(binding.pose(binding.joint_value(0.04)), rest());
+    fn an_out_of_range_slide_is_drawn_and_reads_back() {
+        let binding = bind(JointKind::Prismatic, 0.04, Some((2.0, 0.0))).unwrap();
+        let value = binding.joint_value(0.09);
+        let posed = binding.pose(value);
+        assert!(posed
+            .translation
+            .abs_diff_eq(rest().translation + rest().rotation * Vec3::Z * 0.18, 1e-6));
+        assert!((binding.value_of(&posed) - 0.18).abs() < 1e-6);
     }
 
     #[test]

@@ -181,6 +181,7 @@ mod tests {
             kind: JointKind::Revolute,
             axis: Vec3::X,
             child_node: 0,
+            node_name: "joint".into(),
             child: "head".into(),
             animatable: Some(TILT.into()),
             mimic: None,

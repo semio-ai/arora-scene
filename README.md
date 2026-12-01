@@ -183,9 +183,11 @@ or three, to the robot in `instance`, in the next frame.
   carries its own feature, so `feature` is left out. Elements that share a
   material share its animatables, and one write changes all of them.
 - **A joint's value is an animatable like any other.** It turns or slides the
-  body the joint moves from the pose the GLB gave it, a mimic joint follows
-  its leader scaled and offset, and **a limited joint stops at its limits**:
-  a value past them poses it at the stop.
+  `RobotData` motion node from zero, preserving its fixed origin and child
+  body transform. An animatable default does not define that zero; a mimic
+  follows its leader scaled and offset. **Writes past limits are drawn as
+  written**; limits guide interactive controls. The initial exported pose
+  stays visible until the host writes a value.
 - **`target` an element's id** writes one element directly, and needs the
   `feature` (`"translation"`, `"rotation"`, `"scale"`, `"color"`,
   `"opacity"`, `"emissive"`, `"emissiveIntensity"`, ...), with the names,

@@ -99,11 +99,13 @@ pub struct Joint {
     pub name: String,
     pub kind: JointKind,
     pub axis: Vec3,
-    /// The glTF node index of the body this joint moves. Bevy names an unnamed
-    /// glTF node `GltfNode{index}`, which is the only join back to the spawned
-    /// scene — a robot's nodes carry no names of their own.
+    /// The glTF index of the child body, retained as source metadata.
+    /// Joint writes land on `node_name`, above this body.
     pub child_node: usize,
-    /// The `RobotData` id of that body: the element a joint's pose lands on.
+    /// Bevy name of the RobotData joint node: its local transform is motion
+    /// from zero, separate from the origin parent and the child body.
+    pub node_name: String,
+    /// The `RobotData` id of the child body, carried by this joint's motion.
     pub child: String,
     /// The animatable the joint's value is written under, when it is
     /// animated. A host writes this id to move the joint.
@@ -181,7 +183,7 @@ pub fn find_joints(bytes: &[u8]) -> Result<Vec<Joint>> {
     }
 
     let mut joints = Vec::new();
-    for node in nodes {
+    for (node_index, node) in nodes.iter().enumerate() {
         let Some(data) = node.pointer("/extensions/RobotData") else {
             continue;
         };
@@ -223,6 +225,11 @@ pub fn find_joints(bytes: &[u8]) -> Result<Vec<Joint>> {
             kind,
             axis: axis.normalize_or(Vec3::Y),
             child_node,
+            node_name: node
+                .get("name")
+                .and_then(Json::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("GltfNode{node_index}")),
             child: child.to_string(),
             animatable: data
                 .pointer("/features/jointValue")
@@ -352,6 +359,7 @@ mod tests {
             kind,
             axis: Vec3::Z,
             child_node: 0,
+            node_name: "joint".into(),
             child: "body".into(),
             animatable: None,
             mimic: None,
@@ -395,6 +403,8 @@ mod tests {
         }));
         let joints = find_joints(&bytes).unwrap();
         assert_eq!(joints.len(), 1);
+        // Bevy 0.20 names an unnamed glTF node by its source index.
+        assert_eq!(joints[0].node_name, "GltfNode1");
         assert_eq!(joints[0].color.alpha, 1.0);
         assert_eq!(
             joints[0].color.to_hex(),
