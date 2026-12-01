@@ -45,6 +45,21 @@ The package's `exports` carry a `source` condition, so a bundler set to read
 it builds from `src/` rather than `dist/`. Either way the `wasm/` modules
 must be built first: they are generated, not committed.
 
+**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+wasm-bindgen's relative WASM URL stays beside its glue module:
+
+```ts
+optimizeDeps: {
+  exclude: ["@semio/scene"],
+  include: ["react", "react/jsx-runtime", "react-dom/client"],
+}
+```
+
+Without this, Vite's development optimizer can relocate the glue into
+`.vite/deps` and serve HTML for its WASM URL. See
+[`packages/scene/tests/consumer`](packages/scene/tests/consumer) for an isolated
+packed-package StrictMode, continuous-write and pointer-event regression.
+
 Open the example with `?glb=<url>` (and `&backend=webgl2` to force WebGL2),
 or choose a robot GLB on the page. It plays a driver: it loads several robots,
 writes values, adds joint controls and goals, writes their drags back, and
