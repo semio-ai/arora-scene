@@ -94,7 +94,12 @@ impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(arora_visuals::control::ControlsPlugin)
             .add_observer(use_controls_through)
-            .add_systems(Update, size_robot_controls.before(ControlSystems::Commands))
+            .add_systems(
+                Update,
+                size_robot_controls
+                    .after(arora_visuals::instance::InstanceSystems::Index)
+                    .before(ControlSystems::Commands),
+            )
             .add_systems(ControlPass, resolve_joints.in_set(ControlSystems::Joints));
     }
 }
