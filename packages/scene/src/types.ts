@@ -31,8 +31,9 @@ export interface SceneOptions {
 }
 
 /**
- * How the floor shows what has sunk below it: tinted and seen through the
- * floor, with a solid line where it crosses the floor. On the WebGL 2 backend
+ * How the floor shows what has sunk below it: seen through the floor, and
+ * past `tolerance` tinted, with a solid line where it sinks past it. On the
+ * WebGL 2 backend
  * the floor cannot find what is below it, and is instead half see-through
  * while this is on.
  */
@@ -40,8 +41,9 @@ export interface BelowFloorOptions {
   /** A CSS hex colour (`"#ff4d2e"`, the default). */
   color?: string;
   /**
-   * How far below the floor, in metres, a surface may go before it is shown,
-   * so a foot standing on the floor is not: 0.005 when absent.
+   * How far below the floor, in metres, a surface may go before it is
+   * flagged, so a foot standing on the floor is not: 0.005 when absent. A
+   * surface sunk less is still seen through the floor, untinted.
    */
   tolerance?: number;
 }

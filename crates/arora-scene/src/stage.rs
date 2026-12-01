@@ -35,8 +35,9 @@
 //! **What sinks below the floor can be shown through it** ([`BelowFloor`]),
 //! for a host checking that a pose keeps every part above the ground. The
 //! floor stays opaque wherever nothing is beneath it; where a surface lies
-//! below it, deeper than a contact allowance, the floor turns see-through in
-//! a warning colour, with a solid line where the surface crosses it. The
+//! below it the floor turns see-through, and deeper than a contact allowance
+//! it is tinted a warning colour, with a solid line where the surface sinks
+//! past the allowance. The
 //! floor finds what is beneath it in the camera's depth prepass, which
 //! WebGL 2 cannot read: there the floor is instead half see-through
 //! everywhere while the warning is on, with its grid kept solid.
@@ -134,8 +135,9 @@ pub struct BelowFloor {
     /// floor drawn, in.
     pub colour: Color,
     /// How far below the floor, in metres, a surface may go before it is
-    /// shown: a foot planted on the floor touches it, and its faces at the
-    /// floor's height land a hair either side of it.
+    /// flagged: a foot planted on the floor touches it, and its faces at the
+    /// floor's height land a hair either side of it. A surface sunk less is
+    /// still seen through the floor, untinted.
     pub tolerance: f32,
 }
 
