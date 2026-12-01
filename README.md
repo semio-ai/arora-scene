@@ -16,7 +16,7 @@ nothing.
 | -- | -- |
 | `crates/arora-scene` | The scene as a Bevy library, with no window and no browser in it, and the native tooling behind its `cli` feature: a test window, a tuning panel, offscreen timing. |
 | `crates/arora-scene-wasm` | The browser host: the wasm module the npm package loads. One build per GPU backend, because Bevy chooses its backend at compile time. |
-| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
+| `packages/scene` | `@semio-ai/arora-scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
 
 The npm package is the product. The crates are its source and the native
 tools around it, and are not published.
@@ -40,17 +40,17 @@ specific binary.
 
 **Using it from another project.** Until the first prerelease is published,
 depend on this checkout: build the wasm and the package (`npm run build:wasm`
-and `npm run build`), then `"@semio/scene": "file:<path>/packages/scene"`.
+and `npm run build`), then `"@semio-ai/arora-scene": "file:<path>/packages/scene"`.
 The package exports its built `dist/` entry and types. Both `wasm/` backends
 must be built first: they are generated, not committed. Once a prerelease is
-published, pin its exact version, for example `"@semio/scene": "0.1.0-next.0"`.
+published, pin its exact version, for example `"@semio-ai/arora-scene": "0.1.0-next.0"`.
 
-**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+**Vite consumers:** exclude `@semio-ai/arora-scene` from dependency prebundling so
 wasm-bindgen's relative WASM URL stays beside its glue module:
 
 ```ts
 optimizeDeps: {
-  exclude: ["@semio/scene"],
+  exclude: ["@semio-ai/arora-scene"],
   include: ["react", "react/jsx-runtime", "react-dom/client"],
 }
 ```
@@ -95,9 +95,9 @@ git tag scene-v0.1.0-next.1
 git push origin scene-v0.1.0-next.1
 ```
 
-Before the first release, confirm the npm package name and scope (currently
-`@semio/scene`) and provide the repository secret `NPM_TOKEN` with publishing
-access to that package. The workflow has `id-token: write` for npm provenance
+Before the first release, ensure npm publishing access to
+`@semio-ai/arora-scene` and provide the repository secret `NPM_TOKEN` with access
+to that package. The workflow has `id-token: write` for npm provenance
 and publishes the scoped package publicly. Agents prepare the changes;
 maintainers create secrets and push release tags.
 
@@ -117,7 +117,7 @@ and never upload or publish one as a release.
 ## The JavaScript API
 
 ```ts
-import { Scene, type SceneHandle, type SceneEvent } from "@semio/scene";
+import { Scene, type SceneHandle, type SceneEvent } from "@semio-ai/arora-scene";
 
 <Scene
   robots={{                         // by the host's own id for each instance
