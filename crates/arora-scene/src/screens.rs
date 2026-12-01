@@ -71,12 +71,11 @@ impl Plugin for ScreensPlugin {
 /// both for a camera and for host-written pixels.
 fn drawn_target(screen: &Screen, colour: Color) -> Image {
     let (width, height) = screen.texture_size();
-    let mut image = Image::new_target_texture(
-        width,
-        height,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    );
+    // Use an sRGB target itself, as the shared outline camera does. A plain
+    // Rgba8Unorm camera target needs a second sRGB main-texture view, which
+    // WebGL2 cannot create; an sRGB sampling view on a linear image is not
+    // enough to make that camera path work.
+    let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_DST;
     let pixel = colour.to_srgba().to_u8_array();
     if let Some(data) = &mut image.data {
@@ -339,6 +338,14 @@ mod tests {
         let images = app.world().resource::<Assets<Image>>();
         let image = images.get(&first.target).unwrap();
         assert_eq!((image.width(), image.height()), (270, 540));
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert!(
+            image.texture_descriptor.view_formats.is_empty(),
+            "a screen camera must not need an alternate sRGB texture view on WebGL2"
+        );
         assert!(image
             .texture_descriptor
             .usage
