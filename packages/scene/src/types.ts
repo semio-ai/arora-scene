@@ -1,6 +1,9 @@
 /** Which GPU interface a scene draws with. */
 export type Backend = "webgpu" | "webgl2";
 
+/** The amount of rendering work chosen when a scene starts. */
+export type Detail = "full" | "reduced";
+
 /**
  * How a scene starts. Every field is optional. The theme, environment and
  * active area can be changed later through the handle.
@@ -376,6 +379,15 @@ export interface ControlEvent {
 
 /** Something the scene reports, by its `type`. */
 export type SceneEvent =
+  /** The renderer has started, once per mount; replayed to a newly set handler. */
+  | {
+      type: "sceneReady";
+      backend: Backend;
+      adapter: string;
+      software: boolean;
+      detail: Detail;
+      fellBack?: string;
+    }
   /** Sent each frame the overlay changed. */
   | ({ type: "overlay" } & OverlayFrame)
   /**

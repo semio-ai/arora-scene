@@ -40,6 +40,7 @@ use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::AssetSourceBuilder;
 use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
+use bevy::render::renderer::RenderAdapterInfo;
 use bevy::window::WindowResolution;
 use bevy::winit::{EventLoopProxyWrapper, WinitUserEvent};
 use serde::{Deserialize, Serialize};
@@ -554,6 +555,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     })
     .insert_resource(below)
     .add_systems(Startup, keep_waker)
+    .add_systems(Last, emit_scene_ready)
     .add_systems(
         Update,
         take_pushed
@@ -722,6 +724,13 @@ static SNAPSHOT: AtomicBool = AtomicBool::new(false);
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum SceneEvent<'a> {
+    /// The renderer has an adapter, independently of any robot being loaded.
+    SceneReady {
+        backend: &'static str,
+        adapter: &'a str,
+        software: bool,
+        detail: &'static str,
+    },
     /// What the page needs to draw labels and tooltips over the scene this
     /// frame: element and gizmo boxes on screen, and the gizmo the pointer
     /// has.
@@ -994,6 +1003,35 @@ fn send(event: &SceneEvent) {
     });
 }
 
+/// Whether the adapter reports a known software renderer name.
+fn software_adapter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["swiftshader", "llvmpipe", "softpipe", "software"]
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
+/// Report the renderer's actual adapter once it exists. Bevy installs this
+/// resource in the main world after its asynchronous renderer setup finishes.
+fn emit_scene_ready(adapter: Option<Res<RenderAdapterInfo>>, mut sent: Local<bool>) {
+    if *sent {
+        return;
+    }
+    let Some(adapter) = adapter else { return };
+    send(&SceneEvent::SceneReady {
+        backend: if cfg!(feature = "webgpu") {
+            "webgpu"
+        } else {
+            "webgl2"
+        },
+        adapter: &adapter.name,
+        software: software_adapter(&adapter.name),
+        // TODO(semio-agent): report the effective detail once configurable.
+        detail: "full",
+    });
+    *sent = true;
+}
+
 /// Sends the frame's overlay when it changed, and every pick on a robot since
 /// the last frame. Picks are read either way, so a page that sets its handler
 /// late does not get a backlog; a pick on another consumer's instance sharing
@@ -1078,6 +1116,31 @@ fn emit_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_ready_serializes_the_renderer_state() {
+        let event = SceneEvent::SceneReady {
+            backend: "webgl2",
+            adapter: "SwiftShader",
+            software: true,
+            detail: "full",
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "type": "sceneReady", "backend": "webgl2", "adapter": "SwiftShader",
+                "software": true, "detail": "full"
+            })
+        );
+        assert!(software_adapter(
+            "ANGLE (Google, Vulkan SwiftShader Device)"
+        ));
+        assert!(software_adapter("llvmpipe"));
+        assert!(software_adapter("SOFTPIPE"));
+        assert!(software_adapter("Software Rasterizer"));
+        assert!(!software_adapter("Apple M3"));
+        assert!(!software_adapter(""));
+    }
 
     /// A load ending — replaced, unloaded or loaded — leaves the bytes of
     /// the same robot for another load still waiting to read them, and the
