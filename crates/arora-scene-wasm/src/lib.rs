@@ -31,6 +31,7 @@ use arora_scene::stage::{BelowFloor, Environment, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{SceneOptions, ScenePlugin};
 use arora_visuals::active_area::ActiveArea;
+use arora_visuals::annotation::{AnnotationCommand, AnnotationCommands};
 use arora_visuals::overlay::Overlay;
 use arora_visuals::pick::Picked;
 use arora_visuals::select::Selection;
@@ -564,7 +565,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     // from earlier frames.
     .add_systems(
         PreUpdate,
-        take_controls.after(arora_scene::robots::RobotRequestSystems),
+        (take_controls, take_annotations).after(arora_scene::robots::RobotRequestSystems),
     )
     // Before the scene takes its robot requests in PreUpdate, so a robot
     // asked for between frames starts loading on the next one.
@@ -954,6 +955,25 @@ pub fn set_modifiers(alt: bool, shift: bool, meta: bool, ctrl: bool) {
 /// Hands the page's control commands to the scene.
 fn take_controls(mut commands: ResMut<ControlCommands>) {
     commands.0.append(&mut CONTROLS.lock().unwrap());
+}
+
+/// Annotations waiting for the next frame.
+static ANNOTATIONS: Mutex<Vec<AnnotationCommand>> = Mutex::new(Vec::new());
+
+/// Sets or removes an annotation, by a command as JSON (see the package's
+/// `AnnotationCommand` type). Takes effect in the next frame; one on a robot
+/// still loading shows once it can be placed.
+#[wasm_bindgen]
+pub fn annotate(command: String) -> Result<(), JsValue> {
+    let command: AnnotationCommand = serde_json::from_str(&command).map_err(error)?;
+    ANNOTATIONS.lock().unwrap().push(command);
+    wake();
+    Ok(())
+}
+
+/// Hands the page's annotation commands to the scene.
+fn take_annotations(mut commands: ResMut<AnnotationCommands>) {
+    commands.0.append(&mut ANNOTATIONS.lock().unwrap());
 }
 
 fn send(event: &SceneEvent) {
