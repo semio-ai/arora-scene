@@ -472,3 +472,24 @@ Three rules hold the model together:
 ## Licence
 
 Apache-2.0, matching the source this is extracted from.
+
+### Default gizmo size
+
+Joint controls and transform controls on an instance or element default to
+one quarter of that robot model's largest XY bounds extent, in metres. Bounds
+come from `EntityInstance.meta.root_bounds`: authored `RobotData.rootBounds`
+when present, otherwise mesh bounds transformed through the GLB node tree.
+These are model bounds, so joint motion does not resize the controls each frame.
+A per-control `size` supplied by `add` or `configure` wins, followed by a
+`ControlSize` override on the camera, then the instance default.
+
+A goal has no robot association and keeps the 0.25 m transform default; hosts
+should supply `size` for goals on small robots. Models with absent, zero,
+negative or non-finite extents keep the shared 0.25 m transform / 0.2 m joint
+defaults. XY extents are the existing shared metadata contract; a tall narrow
+model may need a host override until a three-dimensional bounds contract exists.
+
+At overlapping controls, a press takes the displayed hovered handle if the
+pointer has stayed at the same position and that handle remains reachable,
+visible and interactive. A moved pointer is hit-tested afresh. This applies
+to primary drags and the host's non-primary `controlPress` events.
