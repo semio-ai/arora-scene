@@ -14,9 +14,14 @@ cp /absolute/path/to/a/robot.glb fixture.glb
 npm start
 # In a second shell, use the ephemeral URL printed by npm start:
 SCENE_URL=http://127.0.0.1:PORT npm test
+# Run either check independently when diagnosing a failure:
+SCENE_URL=http://127.0.0.1:PORT SCENE_SCENARIO=visual npm test
+SCENE_URL=http://127.0.0.1:PORT SCENE_SCENARIO=pointer npm test
 ```
 
-Supply a nonempty robot GLB with declared elements. Repairs are explicitly
+Supply the Reachy Mini robot GLB with declared elements (the pointer fixture
+places its goal at z = 0.2 m). For another robot, place the goal inside its
+opening camera view before running the pointer check. Repairs are explicitly
 requested for node transforms and zero vertex colours (the Reachy Mini export
 needs the latter). The test requires Chromium: `npx playwright install chromium`
 if it is not already installed. `PLAYWRIGHT_MODULE` can name an existing
