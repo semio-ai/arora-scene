@@ -143,8 +143,11 @@ export type ControlTarget =
 /**
  * How big a control is: the same on screen however near or far, in CSS
  * pixels, or fixed in the world, in metres, so it shrinks with distance as
- * what it moves does. A transform control is 0.25 metres and a joint control
- * 0.2 metres unless given a size.
+ * what it moves does. With no explicit size, controls on a robot use one
+ * quarter of its model's largest XY bounds extent, in metres. Goals have no
+ * robot association; they default to 0.25 metres. Missing or invalid bounds
+ * keep the shared defaults (transform 0.25 metres, joint 0.2 metres).
+ * An explicit add/configure size takes precedence over these defaults.
  */
 export type ControlSize = { pixels: number } | { metres: number };
 
