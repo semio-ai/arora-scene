@@ -1,11 +1,14 @@
 import type {
+  AnnotationCommand,
   Backend,
   BelowFloorOptions,
   ControlCommand,
   FeatureValue,
   GhostOptions,
+  Issue,
   Modifiers,
   Pose,
+  Repair,
   SceneEvent,
   SceneOptions,
   ShownRobot,
@@ -16,6 +19,7 @@ interface Module {
   default: (input?: unknown) => Promise<unknown>;
   mount: (canvas: string, options: string) => void;
   load: (instance: string, glb: Uint8Array, options: string) => void;
+  annotate: (command: string) => void;
   unload: (instance: string) => void;
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
@@ -80,6 +84,30 @@ export interface LoadOptions {
    * robot it replaces stood, or at the origin.
    */
   pose?: Pose;
+  /**
+   * The repairs to make to the GLB before it loads. None is made unasked;
+   * the load reports what the GLB had either way (`issues`). A load under a
+   * key already showing changes nothing, so a repaired model loaded in place
+   * of the same model unrepaired takes a key of its own.
+   */
+  repair?: Repair[];
+}
+
+/**
+ * Why the scene refused or failed a load, with what its GLB had that a
+ * repair fixes: a load refused for an unrepaired `nodeTransforms` lists it
+ * here, so a host can offer the repair. A load that did not finish for
+ * another reason, its instance unloaded or a later load into it replacing
+ * it, rejects with a plain `Error`: nothing about its GLB went wrong.
+ */
+export class LoadError extends Error {
+  constructor(
+    message: string,
+    readonly issues: Issue[],
+  ) {
+    super(message);
+    this.name = "LoadError";
+  }
 }
 
 /**
@@ -157,6 +185,12 @@ export interface SceneHandle {
    * a `control` event, and the driver writes the change.
    */
   control(command: ControlCommand): void;
+  /**
+   * Sets or removes an annotation, by the host's key for it: a line, an
+   * arrow or a marker drawn to mark what the scene shows. One on a robot
+   * still loading shows once the robot is there.
+   */
+  annotate(command: AnnotationCommand): void;
   /**
    * Abandons the drag in hand on a control, if there is one: it closes with a
    * `cancel` event, and nothing more is sent for it, the button coming up
@@ -355,7 +389,14 @@ async function start(
           held.robot = robot;
           robots.set(event.instance, robot);
           settled?.resolve();
-        } else settled?.reject(new Error(event.error));
+        } else
+          settled?.reject(
+            // Only a GLB the scene could not load is a LoadError; a load the
+            // page's own later request ended is not.
+            event.reason === "failed"
+              ? new LoadError(event.error, event.issues)
+              : new Error(event.error),
+          );
         // With nothing it asked for left unsettled, the instance is no longer
         // loading — said before the handler hears of it, as the robot is.
         if (!held.pending.some((waiting) => !waiting.unloaded))
@@ -417,6 +458,9 @@ async function start(
       const values = typeof value === "number" ? [value] : value;
       wasm.set_value(id, target, feature ?? "", Float32Array.from(values));
     },
+    annotate(command) {
+      wasm.annotate(JSON.stringify(command));
+    },
     control(command) {
       wasm.control(JSON.stringify(command));
     },
@@ -466,7 +510,7 @@ async function start(
         waiting.unloaded = true;
       }
     },
-    load(id, glb, { key, pose } = {}) {
+    load(id, glb, { key, pose, repair } = {}) {
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -479,9 +523,15 @@ async function start(
         }
       }
       try {
-        wasm.load(id, glb, JSON.stringify({ key, pose }));
+        wasm.load(id, glb, JSON.stringify({ key, pose, repair }));
       } catch (error) {
-        return Promise.reject(error);
+        // Refused at once: what the GLB had comes with the refusal.
+        const issues = (error as { issues?: Issue[] } | null)?.issues;
+        return Promise.reject(
+          Array.isArray(issues)
+            ? new LoadError(String((error as Error).message), issues)
+            : error,
+        );
       }
       const settled = new Promise<void>((resolve, reject) =>
         held.pending.push({ key, resolve, reject }),

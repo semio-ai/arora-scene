@@ -171,6 +171,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         return vec4(mix(colour, surface.warning.rgb, 0.7), surface.over_sunken);
     }
+    if depth > 0.0 {
+        // Sunk, but within the allowance: seen through the floor as a deeper
+        // sink is, only untinted. Drawn opaque, the floor would hide the
+        // surface down to where its warning starts, a band of floor cut into
+        // the robot, and a sink shallower than the allowance not at all.
+        return vec4(colour, surface.over_sunken);
+    }
     // The grid's lines stay solid on a see-through floor.
     let line = max(minor, major) * fade;
     return vec4(colour, mix(surface.opacity, 1.0, line));

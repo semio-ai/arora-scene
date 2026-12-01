@@ -256,6 +256,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 Loading {
                     instance: "a".into(),
@@ -345,6 +346,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 Loading {
                     instance: "a".into(),

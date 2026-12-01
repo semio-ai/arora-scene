@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@semio/scene annotations</title>
+    <style>
+      html, body, #root { margin: 0; height: 100%; }
+      body { font: 13px/1.45 system-ui, sans-serif; background: #171717; color: #e5e5e5; }
+      label.group { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; padding: 8px 0; border-top: 1px solid #2a2a2a; cursor: pointer; }
+      label.group b { font-weight: 600; }
+      label.group span { grid-column: 2; color: #a3a3a3; }
+      .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: baseline; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./annotations.tsx"></script>
+  </body>
+</html>
