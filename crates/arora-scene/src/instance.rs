@@ -252,6 +252,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    screens: Vec::new(),
                     issues: Vec::new(),
                 },
                 Loading {
@@ -420,6 +421,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    screens: Vec::new(),
                     issues: Vec::new(),
                 },
                 Loading {

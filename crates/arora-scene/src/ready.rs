@@ -272,6 +272,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Vec::new(),
                     issues: Vec::new(),
                 },
                 Drawing,

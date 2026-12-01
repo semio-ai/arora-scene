@@ -745,6 +745,8 @@ enum SceneEvent<'a> {
         key: Option<&'a str>,
         joints: Vec<JointInfo<'a>>,
         elements: Vec<ElementInfo<'a>>,
+        /// Screens in element order, with dimensions in pixels.
+        screens: &'a [arora_scene::screens::ScreenInfo],
         /// What its GLB had that a repair fixes; empty for a clean GLB.
         issues: Vec<IssueInfo>,
     },
@@ -1016,6 +1018,7 @@ fn emit_events(
                 key,
                 joints,
                 elements,
+                screens,
                 issues,
                 ..
             } => SceneEvent::Loaded {
@@ -1026,6 +1029,7 @@ fn emit_events(
                     .iter()
                     .map(|(id, name)| ElementInfo { id, name })
                     .collect(),
+                screens,
                 issues: issues.iter().map(IssueInfo::from).collect(),
             },
             Outcome::Failed {
@@ -1078,6 +1082,39 @@ fn emit_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_event_reports_screen_element_ids_and_pixel_sizes() {
+        let screens = vec![
+            arora_scene::screens::ScreenInfo {
+                element: "named".into(),
+                width: 270,
+                height: 540,
+            },
+            arora_scene::screens::ScreenInfo {
+                element: "unnamed".into(),
+                width: 40,
+                height: 20,
+            },
+        ];
+        let event = SceneEvent::Loaded {
+            instance: "robot",
+            key: None,
+            joints: Vec::new(),
+            elements: Vec::new(),
+            screens: &screens,
+            issues: Vec::new(),
+        };
+        let event = serde_json::to_value(event).unwrap();
+        assert_eq!(event["type"], "loaded");
+        assert_eq!(
+            event["screens"],
+            serde_json::json!([
+                { "element": "named", "width": 270, "height": 540 },
+                { "element": "unnamed", "width": 40, "height": 20 }
+            ])
+        );
+    }
 
     /// A load ending — replaced, unloaded or loaded — leaves the bytes of
     /// the same robot for another load still waiting to read them, and the

@@ -469,6 +469,8 @@ export interface ShownRobot {
   joints: Joint[];
   /** Each element's id with the name its author gave it, `""` where unnamed. */
   elements: { id: string; name: string }[];
+  /** Screens in element order, with dimensions in pixels. Empty when none. */
+  screens: { element: string; width: number; height: number }[];
   /** What its GLB had that a repair fixes; empty for a clean GLB. */
   issues: Issue[];
 }
