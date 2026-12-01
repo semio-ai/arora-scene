@@ -329,8 +329,8 @@ export type ControlCommand =
  * The modifier keys held, as the host has them. The scene cannot read them
  * itself: its canvas sees keys only while it has focus. So the host passes
  * them in (`scene.setModifiers`), from its own pointer and keyboard events.
- * The scene gives them no meaning: it stamps them on each `control` event
- * for the driver to act on.
+ * The scene gives them no meaning: it stamps them on each `control` and
+ * `pick` event for the driver to act on.
  */
 export interface Modifiers {
   alt: boolean;
@@ -380,9 +380,23 @@ export type SceneEvent =
   | ({ type: "overlay" } & OverlayFrame)
   /**
    * A click on a robot, by its instance: the element under it, or `null` for
-   * a click that hit no element.
+   * a click that hit no element. `path` is its root-first chain of element
+   * ids, empty for a miss; `modifiers` are what the host last set.
    */
-  | { type: "pick"; instance: string; element: string | null }
+  | {
+      type: "pick";
+      instance: string;
+      element: string | null;
+      path: string[];
+      modifiers: Modifiers;
+    }
+  /** The element under the pointer changed; sent at most once per frame. */
+  | {
+      type: "hover";
+      instance: string | null;
+      element: string | null;
+      path: string[];
+    }
   /** A drag on a control the driver added. */
   | ({ type: "control" } & ControlEvent)
   /**
@@ -467,8 +481,8 @@ export interface ShownRobot {
   instance: string;
   key?: string;
   joints: Joint[];
-  /** Each element's id with the name its author gave it, `""` where unnamed. */
-  elements: { id: string; name: string }[];
+  /** Each element's authored name (`""` if unnamed) and parent id (`null` for a root). */
+  elements: { id: string; name: string; parent: string | null }[];
   /** What its GLB had that a repair fixes; empty for a clean GLB. */
   issues: Issue[];
 }

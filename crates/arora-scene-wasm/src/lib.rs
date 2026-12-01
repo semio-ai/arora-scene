@@ -32,13 +32,19 @@ use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{SceneOptions, ScenePlugin};
 use arora_visuals::active_area::ActiveArea;
 use arora_visuals::annotation::{AnnotationCommand, AnnotationCommands};
+use arora_visuals::instance::{ElementNode, ElementOf, EntityInstance, InstanceIndex, Superseded};
 use arora_visuals::overlay::Overlay;
-use arora_visuals::pick::Picked;
+use arora_visuals::pick::{ElementMeshes, Picked};
 use arora_visuals::select::Selection;
+use arora_visuals::transform_gizmo::GizmoPointer;
 use arora_visuals::value::Decoded;
 use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::AssetSourceBuilder;
 use bevy::asset::AssetMetaCheck;
+use bevy::camera::RenderTarget;
+use bevy::ecs::system::SystemParam;
+use bevy::picking::hover::HoverMap;
+use bevy::picking::pointer::{PointerId, PointerLocation};
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use bevy::winit::{EventLoopProxyWrapper, WinitUserEvent};
@@ -572,7 +578,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_systems(First, take_requests)
     // Poses first, so a handler reading one in an event's handler reads
     // the frame the event is about.
-    .add_systems(Last, (keep_poses, emit_events).chain());
+    .add_systems(Last, (keep_poses, emit_events, emit_pointer_events).chain());
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -726,11 +732,20 @@ enum SceneEvent<'a> {
     /// frame: element and gizmo boxes on screen, and the gizmo the pointer
     /// has.
     Overlay(&'a arora_visuals::overlay::OverlayFrame),
-    /// A press on the robot: the element under it, or `null` for a press on
-    /// the robot that hit no element.
+    /// A click on the robot, with its root-first element chain and the
+    /// modifiers last given by the page. A miss has no element or path.
     Pick {
         instance: &'a str,
         element: Option<&'a str>,
+        path: Vec<String>,
+        modifiers: Modifiers,
+    },
+    /// The element under the pointer changed. Sent at most once per frame;
+    /// leaving every element clears both ids and the path.
+    Hover {
+        instance: Option<&'a str>,
+        element: Option<&'a str>,
+        path: Vec<String>,
     },
     /// A drag on a control: what it asks for. Nothing has moved; the page
     /// writes the change if it wants it. Each drag closes exactly once, with
@@ -799,6 +814,7 @@ impl From<&arora_scene::robots::Issue> for IssueInfo {
 struct ElementInfo<'a> {
     id: &'a str,
     name: &'a str,
+    parent: Option<String>,
 }
 
 /// A joint as the page sees it: what to call it, what to write to move it,
@@ -930,7 +946,7 @@ pub fn cancel_drag() {
 }
 
 /// Says which modifier keys are held, for the scene to stamp on each control
-/// event from the next frame on. The page reads them from its own pointer and
+/// and pick event from the next frame on. The page reads them from its own pointer and
 /// key events, since the canvas sees no keys while it lacks focus.
 ///
 /// Does not wake the scene: what is held changes nothing drawn and sends
@@ -977,6 +993,8 @@ fn take_annotations(mut commands: ResMut<AnnotationCommands>) {
 }
 
 fn send(event: &SceneEvent) {
+    #[cfg(test)]
+    tests::SENT.with(|sent| sent.borrow_mut().push(serde_json::to_value(event).unwrap()));
     HANDLER.with(|h| {
         let Some(handler) = h.borrow().clone() else {
             return;
@@ -994,15 +1012,13 @@ fn send(event: &SceneEvent) {
     });
 }
 
-/// Sends the frame's overlay when it changed, and every pick on a robot since
-/// the last frame. Picks are read either way, so a page that sets its handler
-/// late does not get a backlog; a pick on another consumer's instance sharing
-/// the app is that consumer's.
+/// Sends the frame's overlay when it changed and the scene's load and
+/// control events.
 #[allow(clippy::too_many_arguments)]
 fn emit_events(
     overlay: Res<Overlay>,
-    mut picks: MessageReader<Picked>,
-    rigged: Query<(), With<arora_scene::joints::JointRig>>,
+    index: Res<InstanceIndex>,
+    tree: ElementTree,
     mut controls: ResMut<ControlEvents>,
     mut presses: ResMut<ControlPresses>,
     mut robots: ResMut<arora_scene::robots::RobotOutcomes>,
@@ -1024,7 +1040,13 @@ fn emit_events(
                 joints: joints.iter().map(JointInfo::from).collect(),
                 elements: elements
                     .iter()
-                    .map(|(id, name)| ElementInfo { id, name })
+                    .map(|(id, name)| ElementInfo {
+                        id,
+                        name,
+                        parent: index
+                            .current(instance)
+                            .and_then(|root| tree.parent(root, id)),
+                    })
                     .collect(),
                 issues: issues.iter().map(IssueInfo::from).collect(),
             },
@@ -1059,25 +1081,184 @@ fn emit_events(
     for press in std::mem::take(&mut presses.0) {
         send(&SceneEvent::ControlPress(&press));
     }
-    let picks: Vec<Picked> = picks
-        .read()
-        .filter(|pick| rigged.contains(pick.instance))
-        .cloned()
-        .collect();
     if SNAPSHOT.swap(false, Ordering::SeqCst) || overlay.is_changed() {
         send(&SceneEvent::Overlay(&overlay.0));
     }
-    for pick in &picks {
+}
+
+/// The authored element chain, recovered from the indexed nodes' hierarchy.
+/// Untagged glTF wrapper nodes are skipped, and an instance boundary ends the
+/// walk even when that instance is itself mounted under another element.
+#[derive(SystemParam)]
+struct ElementTree<'w, 's> {
+    instances: Query<'w, 's, &'static EntityInstance>,
+    elements: Query<'w, 's, (&'static ElementNode, &'static ElementOf)>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl ElementTree<'_, '_> {
+    fn path(&self, root: Entity, element: Option<&str>) -> Vec<String> {
+        let node = element.and_then(|id| {
+            self.instances
+                .get(root)
+                .ok()?
+                .bindings
+                .elements
+                .get(id)
+                .map(|targets| targets.node)
+        });
+        let Some(node) = node else { return Vec::new() };
+        let mut path: Vec<String> = std::iter::once(node)
+            .chain(self.parents.iter_ancestors(node))
+            .take_while(|ancestor| *ancestor != root)
+            .filter_map(|ancestor| {
+                let (element, of) = self.elements.get(ancestor).ok()?;
+                (of.0 == root).then(|| element.id.clone())
+            })
+            .collect();
+        path.reverse();
+        path
+    }
+
+    fn parent(&self, root: Entity, element: &str) -> Option<String> {
+        let mut path = self.path(root, Some(element));
+        path.pop();
+        path.pop()
+    }
+}
+
+/// The same pointer location, camera ordering and morph-aware mesh cast as
+/// picking uses. A picture rendered into an image is never a pointer view.
+#[derive(SystemParam)]
+struct PointerScene<'w, 's> {
+    pointers: Query<'w, 's, (&'static PointerId, &'static PointerLocation)>,
+    hovered: Res<'w, HoverMap>,
+    windows: Query<'w, 's, Entity, With<Window>>,
+    primary: Query<'w, 's, Entity, With<bevy::window::PrimaryWindow>>,
+    cameras: Query<
+        'w,
+        's,
+        (
+            &'static Camera,
+            &'static GlobalTransform,
+            &'static RenderTarget,
+        ),
+    >,
+    instances: Query<'w, 's, (Entity, &'static EntityInstance), Without<Superseded>>,
+    rigged: Query<'w, 's, (), With<arora_scene::joints::JointRig>>,
+    meshes: ElementMeshes<'w, 's>,
+    gizmos: Option<Res<'w, GizmoPointer>>,
+}
+
+impl PointerScene<'_, '_> {
+    fn element(&self) -> Option<(Entity, String)> {
+        if self.gizmos.as_deref().is_some_and(GizmoPointer::engaged) {
+            return None;
+        }
+        // One hover per frame: prefer the active mouse, otherwise the first
+        // touch. Picking itself still handles every pointer's clicks.
+        let (pointer, location) = self
+            .pointers
+            .iter()
+            .filter_map(|(id, at)| Some((id, at.location()?)))
+            .min_by_key(|(id, _)| (!id.is_mouse(), id.get_touch_id().unwrap_or(u64::MAX)))?;
+        // A UI surface over the scene takes the pointer just as it takes a
+        // press; never report an element behind it.
+        if !self
+            .hovered
+            .get(pointer)
+            .is_some_and(|over| over.keys().any(|entity| self.windows.contains(*entity)))
+        {
+            return None;
+        }
+        let primary = self.primary.iter().next();
+        let mut nearest: Option<(isize, f32, Entity, &str)> = None;
+        for (root, instance) in &self.instances {
+            if !instance.ready {
+                continue;
+            }
+            let Ok((camera, transform, target)) = self.cameras.get(instance.camera) else {
+                continue;
+            };
+            if !camera.is_active
+                || target.normalize(primary).as_ref() != Some(&location.target)
+                || !camera
+                    .logical_viewport_rect()
+                    .is_some_and(|rect| rect.contains(location.position))
+            {
+                continue;
+            }
+            let Ok(ray) = camera.viewport_to_world(transform, location.position) else {
+                continue;
+            };
+            for (id, targets) in &instance.bindings.elements {
+                let Some(distance) = self.meshes.cast(targets, ray) else {
+                    continue;
+                };
+                if nearest.as_ref().is_none_or(|(order, depth, ..)| {
+                    camera
+                        .order
+                        .cmp(order)
+                        .then(depth.total_cmp(&distance))
+                        .is_ge()
+                }) {
+                    nearest = Some((camera.order, distance, root, id));
+                }
+            }
+        }
+        let (_, _, root, element) = nearest?;
+        self.rigged
+            .contains(root)
+            .then(|| (root, element.to_string()))
+    }
+}
+
+/// Picks retain their own reader; hover resolves once after picking and
+/// transform propagation, and only an element/instance change sends it.
+fn emit_pointer_events(
+    mut picks: MessageReader<Picked>,
+    scene: PointerScene,
+    tree: ElementTree,
+    modifiers: Res<Modifiers>,
+    mut previous: Local<Option<(String, String)>>,
+) {
+    for pick in picks
+        .read()
+        .filter(|pick| scene.rigged.contains(pick.instance))
+    {
         send(&SceneEvent::Pick {
             instance: &pick.instance_id,
             element: pick.element_id.as_deref(),
+            path: tree.path(pick.instance, pick.element_id.as_deref()),
+            modifiers: *modifiers,
         });
+    }
+    let hovered = scene.element();
+    let current = hovered.as_ref().and_then(|(root, element)| {
+        Some((tree.instances.get(*root).ok()?.id.clone(), element.clone()))
+    });
+    if *previous != current {
+        send(&SceneEvent::Hover {
+            instance: current.as_ref().map(|(instance, _)| instance.as_str()),
+            element: current.as_ref().map(|(_, element)| element.as_str()),
+            path: hovered
+                .as_ref()
+                .map(|(root, element)| tree.path(*root, Some(element)))
+                .unwrap_or_default(),
+        });
+        *previous = current;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The page queues belong to the module, so tests driving them take turns.
+    static PAGE: Mutex<()> = Mutex::new(());
+    thread_local! {
+        pub(super) static SENT: RefCell<Vec<serde_json::Value>> = const { RefCell::new(Vec::new()) };
+    }
 
     /// A load ending — replaced, unloaded or loaded — leaves the bytes of
     /// the same robot for another load still waiting to read them, and the
@@ -1112,6 +1293,351 @@ mod tests {
         assert_ne!(content_path(&robot), content_path(&[1, 2, 3]));
     }
 
+    mod picking {
+        use std::sync::MutexGuard;
+
+        use arora_scene::joints::JointRig;
+        use arora_visuals::binding::{ElementTargets, SceneBindings};
+        use arora_visuals::instance::InstancePlugin;
+        use arora_visuals::meta::AssetMeta;
+        use arora_visuals::pick::PickPlugin;
+        use bevy::asset::RenderAssetUsages;
+        use bevy::camera::{
+            CameraProjection, ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo,
+        };
+        use bevy::mesh::PrimitiveTopology;
+        use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerInput};
+        use bevy::picking::{InteractionPlugin, PickingPlugin};
+        use bevy::window::{PrimaryWindow, WindowRef};
+        use serde_json::{json, Value};
+
+        use super::*;
+
+        /// A synthetic authored tree with a non-element glTF wrapper between
+        /// its root and joint. Real picking sees a triangle on its leaf.
+        struct Page {
+            app: App,
+            window: Entity,
+            root: Entity,
+            camera: Entity,
+            leaf: Entity,
+            _turn: MutexGuard<'static, ()>,
+        }
+
+        impl Page {
+            fn new() -> Self {
+                let turn = PAGE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                REQUESTS.lock().unwrap().clear();
+                SENT.with(|sent| sent.borrow_mut().clear());
+                let mut app = App::new();
+                app.add_plugins((
+                    MinimalPlugins,
+                    PickingPlugin,
+                    InteractionPlugin,
+                    PickPlugin,
+                    InstancePlugin,
+                ))
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<RobotRequests>()
+                .init_resource::<BelowFloor>()
+                .init_resource::<GizmoDrags>()
+                .init_resource::<Modifiers>()
+                .init_resource::<ControlEvents>()
+                .init_resource::<ControlPresses>()
+                .init_resource::<arora_scene::robots::RobotOutcomes>()
+                .init_resource::<arora_scene::ready::RobotsReady>()
+                .init_resource::<Overlay>()
+                .insert_resource(arora_scene::stage::Stage {
+                    theme: default(),
+                    environment: default(),
+                    lighting: default(),
+                })
+                .add_systems(First, take_requests)
+                .add_systems(Last, (emit_events, emit_pointer_events).chain());
+                let world = app.world_mut();
+                let window = world.spawn((Window::default(), PrimaryWindow)).id();
+                let camera = world
+                    .spawn((
+                        Camera {
+                            computed: ComputedCameraValues {
+                                clip_from_view: PerspectiveProjection {
+                                    aspect_ratio: 1.0,
+                                    ..default()
+                                }
+                                .get_clip_from_view(),
+                                target_info: Some(RenderTargetInfo {
+                                    physical_size: UVec2::splat(400),
+                                    scale_factor: 1.0,
+                                }),
+                                ..default()
+                            },
+                            ..default()
+                        },
+                        GlobalTransform::from(
+                            Transform::from_xyz(0.0, 0.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+                        ),
+                        RenderTarget::Window(WindowRef::Entity(window)),
+                    ))
+                    .id();
+                let meta = AssetMeta::from_gltf_json(&json!({
+                    "nodes": [
+                        {"name":"base", "children":[1], "extensions":{"RobotData":{"id":"base", "name":"Base", "type":"group"}}},
+                        {"name":"wrapper", "children":[2]},
+                        {"name":"joint", "children":[3], "extensions":{"RobotData":{"id":"joint", "name":"Joint", "type":"group"}}},
+                        {"name":"tip", "extensions":{"RobotData":{"id":"tip", "name":"Tip", "type":"shape"}}}
+                    ]
+                })).unwrap();
+                let root = world.spawn_empty().id();
+                let base = world.spawn(ChildOf(root)).id();
+                let wrapper = world.spawn(ChildOf(base)).id();
+                let joint = world.spawn(ChildOf(wrapper)).id();
+                let mut triangle = Mesh::new(
+                    PrimitiveTopology::TriangleList,
+                    RenderAssetUsages::MAIN_WORLD,
+                );
+                triangle.insert_attribute(
+                    Mesh::ATTRIBUTE_POSITION,
+                    vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]],
+                );
+                let triangle = world.resource_mut::<Assets<Mesh>>().add(triangle);
+                let leaf = world
+                    .spawn((ChildOf(joint), Mesh3d(triangle), GlobalTransform::IDENTITY))
+                    .id();
+                let mut bindings = SceneBindings {
+                    indexed: true,
+                    ..default()
+                };
+                for (id, node, mesh) in [
+                    ("base", base, None),
+                    ("joint", joint, None),
+                    ("tip", leaf, Some(leaf)),
+                ] {
+                    bindings.elements.insert(
+                        id.to_string(),
+                        ElementTargets {
+                            node,
+                            mesh,
+                            morph: None,
+                        },
+                    );
+                }
+                world.entity_mut(root).insert((
+                    JointRig::default(),
+                    EntityInstance {
+                        id: "arm".to_string(),
+                        asset_path: String::new(),
+                        meta,
+                        bindings,
+                        camera,
+                        draw_order: 0,
+                        ready: true,
+                    },
+                ));
+                world.spawn(PointerId::Mouse);
+                app.update();
+                SENT.with(|sent| sent.borrow_mut().clear());
+                Self {
+                    app,
+                    window,
+                    root,
+                    camera,
+                    leaf,
+                    _turn: turn,
+                }
+            }
+
+            fn frame(&mut self, inputs: &[(f32, PointerAction)]) -> Vec<Value> {
+                let target = NormalizedRenderTarget::Window(
+                    WindowRef::Entity(self.window).normalize(None).unwrap(),
+                );
+                for (x, action) in inputs {
+                    self.app.world_mut().write_message(PointerInput {
+                        pointer_id: PointerId::Mouse,
+                        location: Location {
+                            target: target.clone(),
+                            position: Vec2::new(*x, 200.0),
+                        },
+                        action: *action,
+                    });
+                }
+                self.app.update();
+                SENT.with(|sent| std::mem::take(&mut *sent.borrow_mut()))
+            }
+
+            fn point(&mut self, x: f32) -> Vec<Value> {
+                self.frame(&[(x, PointerAction::Move { delta: Vec2::ONE })])
+            }
+
+            fn click(&mut self, x: f32) -> Vec<Value> {
+                self.frame(&[
+                    (x, PointerAction::Move { delta: Vec2::ONE }),
+                    (x, PointerAction::Press(PointerButton::Primary)),
+                    (x, PointerAction::Release(PointerButton::Primary)),
+                ])
+            }
+        }
+
+        fn events<'a>(sent: &'a [Value], kind: &str) -> Vec<&'a Value> {
+            sent.iter().filter(|event| event["type"] == kind).collect()
+        }
+
+        #[test]
+        fn nested_pick_has_a_root_first_path_and_miss_has_none() {
+            let mut page = Page::new();
+            let sent = page.click(200.0);
+            let picked = events(&sent, "pick");
+            assert_eq!(picked.len(), 1, "one real click: {sent:?}");
+            assert_eq!(picked[0]["instance"], "arm");
+            assert_eq!(picked[0]["element"], "tip");
+            assert_eq!(picked[0]["path"], json!(["base", "joint", "tip"]));
+            let sent = page.click(380.0);
+            let missed = events(&sent, "pick");
+            assert_eq!(missed.len(), 1, "one real miss: {sent:?}");
+            assert_eq!(missed[0]["instance"], "arm");
+            assert_eq!(missed[0]["element"], Value::Null);
+            assert_eq!(missed[0]["path"], json!([]));
+        }
+
+        #[test]
+        fn hover_enters_and_leaves_once_without_per_frame_repeats() {
+            let mut page = Page::new();
+            let sent = page.point(200.0);
+            assert_eq!(
+                events(&sent, "hover"),
+                [&json!({
+                    "type":"hover", "instance":"arm", "element":"tip", "path":["base","joint","tip"]
+                })]
+            );
+            for _ in 0..3 {
+                assert!(events(&page.frame(&[]), "hover").is_empty());
+            }
+            // Many input moves in a slow frame produce only its final hover.
+            let moved = PointerAction::Move { delta: Vec2::ONE };
+            let sent = page.frame(&[(380.0, moved), (200.0, moved), (380.0, moved)]);
+            assert_eq!(
+                events(&sent, "hover"),
+                [&json!({
+                    "type":"hover", "instance":null, "element":null, "path":[]
+                })]
+            );
+            assert!(events(&page.point(380.0), "hover").is_empty());
+            assert!(events(&page.frame(&[]), "hover").is_empty());
+        }
+
+        #[test]
+        fn pick_modifiers_round_trip_through_the_page_setter() {
+            let mut page = Page::new();
+            for (alt, shift, meta, ctrl) in [
+                (true, false, true, false),
+                (false, true, false, true),
+                (false, false, false, false),
+            ] {
+                set_modifiers(alt, shift, meta, ctrl);
+                let sent = page.click(200.0);
+                let picked = events(&sent, "pick");
+                assert_eq!(picked.len(), 1);
+                assert_eq!(
+                    picked[0]["modifiers"],
+                    json!({"alt":alt,"shift":shift,"meta":meta,"ctrl":ctrl})
+                );
+            }
+        }
+
+        #[test]
+        fn loaded_elements_report_the_authored_element_parents() {
+            let mut page = Page::new();
+            page.app
+                .world_mut()
+                .resource_mut::<arora_scene::robots::RobotOutcomes>()
+                .0
+                .push(Outcome::Loaded {
+                    instance: "arm".into(),
+                    key: None,
+                    glb: String::new(),
+                    joints: vec![],
+                    issues: vec![],
+                    elements: vec![
+                        ("base".into(), "Base".into()),
+                        ("joint".into(), "Joint".into()),
+                        ("tip".into(), "Tip".into()),
+                    ],
+                });
+            let sent = page.frame(&[]);
+            let loaded = events(&sent, "loaded");
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(
+                loaded[0]["elements"],
+                json!([
+                    {"id":"base","name":"Base","parent":null},
+                    {"id":"joint","name":"Joint","parent":"base"},
+                    {"id":"tip","name":"Tip","parent":"joint"}
+                ])
+            );
+        }
+
+        #[test]
+        fn a_missing_pointer_or_an_unloaded_element_clears_hover_once() {
+            let mut page = Page::new();
+            page.point(200.0);
+            let pointer = page
+                .app
+                .world_mut()
+                .query_filtered::<Entity, With<PointerId>>()
+                .single(page.app.world())
+                .unwrap();
+            page.app
+                .world_mut()
+                .entity_mut(pointer)
+                .insert(PointerLocation::default());
+            let sent = page.frame(&[]);
+            assert_eq!(events(&sent, "hover").len(), 1);
+            assert_eq!(events(&sent, "hover")[0]["element"], Value::Null);
+            assert!(events(&page.frame(&[]), "hover").is_empty());
+            page.point(200.0);
+            page.app.world_mut().entity_mut(page.leaf).despawn();
+            let sent = page.frame(&[]);
+            assert_eq!(events(&sent, "hover").len(), 1);
+            assert_eq!(events(&sent, "hover")[0]["path"], json!([]));
+            assert!(events(&page.frame(&[]), "hover").is_empty());
+        }
+
+        #[test]
+        fn an_image_camera_is_neither_hovered_nor_picked() {
+            let mut page = Page::new();
+            page.app
+                .world_mut()
+                .entity_mut(page.camera)
+                .insert(RenderTarget::Image(Handle::<Image>::default().into()));
+            assert!(events(&page.point(200.0), "hover").is_empty());
+            assert!(events(&page.click(200.0), "pick").is_empty());
+        }
+
+        #[test]
+        fn ancestry_stops_at_the_instance_even_when_it_is_mounted() {
+            let mut page = Page::new();
+            let other = page.app.world_mut().spawn_empty().id();
+            let parent = page
+                .app
+                .world_mut()
+                .spawn((
+                    ElementNode {
+                        id: "external".into(),
+                    },
+                    ElementOf(other),
+                ))
+                .id();
+            page.app
+                .world_mut()
+                .entity_mut(page.root)
+                .insert(ChildOf(parent));
+            let sent = page.click(200.0);
+            assert_eq!(
+                events(&sent, "pick")[0]["path"],
+                json!(["base", "joint", "tip"])
+            );
+        }
+    }
+
     mod drags {
         use std::sync::MutexGuard;
 
@@ -1134,7 +1660,7 @@ mod tests {
 
         /// The page's queues are the module's, one each, so tests that go
         /// through them take turns.
-        static PAGE: Mutex<()> = Mutex::new(());
+        use super::PAGE;
 
         const KEY: &str = "goal";
 
