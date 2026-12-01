@@ -16,7 +16,7 @@ nothing.
 | -- | -- |
 | `crates/arora-scene` | The scene as a Bevy library, with no window and no browser in it, and the native tooling behind its `cli` feature: a test window, a tuning panel, offscreen timing. |
 | `crates/arora-scene-wasm` | The browser host: the wasm module the npm package loads. One build per GPU backend, because Bevy chooses its backend at compile time. |
-| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` page drives the scene by hand. |
+| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
 
 The npm package is the product. The crates are its source and the native
 tools around it, and are not published.
@@ -45,10 +45,30 @@ The package's `exports` carry a `source` condition, so a bundler set to read
 it builds from `src/` rather than `dist/`. Either way the `wasm/` modules
 must be built first: they are generated, not committed.
 
+**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+wasm-bindgen's relative WASM URL stays beside its glue module:
+
+```ts
+optimizeDeps: {
+  exclude: ["@semio/scene"],
+  include: ["react", "react/jsx-runtime", "react-dom/client"],
+}
+```
+
+Without this, Vite's development optimizer can relocate the glue into
+`.vite/deps` and serve HTML for its WASM URL. See
+[`packages/scene/tests/consumer`](packages/scene/tests/consumer) for an isolated
+packed-package StrictMode, continuous-write and pointer-event regression.
+
 Open the example with `?glb=<url>` (and `&backend=webgl2` to force WebGL2),
 or choose a robot GLB on the page. It plays a driver: it loads several robots,
 writes values, adds joint controls and goals, writes their drags back, and
 swaps and removes robots.
+
+`annotations.html` on the same server shows each kind of annotation on one
+robot, a group at a time, with its joints swept so what is mounted on it can
+be seen to follow; each group says what to look for. An arm shows every group
+best.
 
 The workspace patches `bevy_pbr` so `StandardMaterial` draws on Safari's
 WebGPU; the root `Cargo.toml` says why and when to drop it.
@@ -90,9 +110,10 @@ which backend a page would get.
   active area to the next; the first area, and the whole canvas given back,
   are taken at once) and `scene.setBelowFloor`.
 - **The floor can show what sinks below it**: `belowFloor` in the options, or
-  `scene.setBelowFloor({ color, tolerance })`. A surface more than
-  `tolerance` metres below the floor shows through it in `color`, with a
-  solid line where it crosses the floor; the floor elsewhere is unchanged.
+  `scene.setBelowFloor({ color, tolerance })`. A surface below the floor
+  shows through it; one more than `tolerance` metres below is tinted
+  `color`, with a solid line where it sinks past `tolerance`; the floor
+  elsewhere is unchanged.
   The floor finds what is below it in a depth prepass, which costs a second
   draw of every opaque mesh while the warning is on. WebGL 2 cannot read
   that prepass, so on the `webgl2` backend the floor is instead half
@@ -109,6 +130,18 @@ which backend a page would get.
   robot, so the same file fetched twice is one robot. **Change a robot's bytes
   and its key together**: a key changed ahead of its bytes swaps in the old
   bytes under it.
+- **A GLB is repaired only when asked.** Two defects make a GLB draw
+  differently here than in three.js: node transforms written with `null`
+  components, which this scene refuses, and `COLOR_0` vertex colours that are
+  zero everywhere, which glTF draws black. Every load diagnoses both and
+  reports them as `issues` on its `loaded` or `loadFailed` event (each with
+  the `repair` that fixes it, how many places it is in, and whether it was
+  repaired), and `load`'s `repair` option (`["nodeTransforms",
+  "zeroVertexColours"]`) makes the repairs before the GLB loads. A refused
+  load rejects with a `LoadError` carrying the same `issues`, so a host can
+  offer the repair. A repaired model loaded in place of the same model
+  unrepaired takes a key of its own. `arora-import --diagnose` and its repair
+  flags (in arora-visuals) check and fix stored files the same way.
 - **A different key swaps the robot in its instance.** The new robot loads
   beside the old, which keeps showing; once it has loaded whole it takes the
   old one's place, standing where the old one stood unless the load gives a
@@ -165,9 +198,11 @@ or three, to the robot in `instance`, in the next frame.
   carries its own feature, so `feature` is left out. Elements that share a
   material share its animatables, and one write changes all of them.
 - **A joint's value is an animatable like any other.** It turns or slides the
-  body the joint moves from the pose the GLB gave it, a mimic joint follows
-  its leader scaled and offset, and **a limited joint stops at its limits**:
-  a value past them poses it at the stop.
+  `RobotData` motion node from zero, preserving its fixed origin and child
+  body transform. An animatable default does not define that zero; a mimic
+  follows its leader scaled and offset. **Writes past limits are drawn as
+  written**; limits guide interactive controls. The initial exported pose
+  stays visible until the host writes a value.
 - **`target` an element's id** writes one element directly, and needs the
   `feature` (`"translation"`, `"rotation"`, `"scale"`, `"color"`,
   `"opacity"`, `"emissive"`, `"emissiveIntensity"`, ...), with the names,
@@ -226,8 +261,8 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   axis's positive side, so each shows which way its axis runs, unless
   `faceViewer` turns them toward the camera.
 - **A control's `size`** is `{ pixels }`, the same on screen however near or
-  far, or `{ metres }`, fixed in the world. A transform control is 0.25 metres
-  and a joint control 0.2 metres unless its add or a `configure` gives one.
+  far, or `{ metres }`, fixed in the world. With no explicit size, robot controls scale from their model bounds; see
+  [Default gizmo size](#default-gizmo-size) for precedence and fallbacks.
 - **Colours are the host's** when it gives them, as CSS hex: `color` on a joint
   control (its joint's own otherwise), `colors` for a transform control's X, Y
   and Z (red, green and blue otherwise).
@@ -260,6 +295,53 @@ scene.control({ op: "remove", key: "left-hand-goal" });
 - **`show` is the driver's.** The scene also hides controls on its own account
   (on a ghosted robot), and shows one only when neither wants it hidden.
 
+### Annotations
+
+`scene.annotate({ op: "set", key, annotation })` draws a line, an arrow, a
+marker, a path or a polygon under a key of the page's own, and `{ op: "remove", key }` takes it
+away; setting a key again replaces what it drew. Annotations mark what the
+scene shows (a goal against where a tip reached, a force at a foot) and take
+no pointer.
+
+- **Where an annotation is mounted and which way it points are separate.**
+  Each point is `{ kind: "world", position }` (Z up, metres) or
+  `{ kind: "element", instance, id, offset }`, which follows the element. An
+  arrow's `direction`, whose length is the arrow's in metres, is in the
+  world's frame (`frame: "world"`, the default) or its mount's
+  (`frame: "mount"`), so an arrow on a foot can point down in the world
+  however the foot turns.
+- **They are drawn with the controls' shapes**: a line is the guide lines'
+  stroke, solid or `dashed`, and an arrowhead is a transform control's at
+  the same `size`. Like controls, they draw over everything.
+- **Paths and polygons** draw through points in order: a `path` as lines,
+  `closed` or not, a `polygon` filled (translucent) and outlined.
+- **`ground` drops points to the floor** (Z 0) on a marker, a path or a
+  polygon. A polygon through a robot's feet, grounded, is its support polygon
+  however the feet lift; a grounded marker on its body is its projection on
+  the floor.
+- An annotation on a robot that is not there yet shows once it is.
+
+### Default gizmo size
+
+Joint controls and transform controls on an instance or element default to
+one quarter of that robot model's largest XY bounds extent, in metres. Bounds
+come from `EntityInstance.meta.root_bounds`: authored `RobotData.rootBounds`
+when present, otherwise mesh bounds transformed through the GLB node tree.
+These are model bounds, so joint motion does not resize the controls each frame.
+A per-control `size` supplied by `add` or `configure` wins, followed by a
+`ControlSize` override on the camera, then the instance default.
+
+A goal has no robot association and keeps the 0.25 m transform default; hosts
+should supply `size` for goals on small robots. Models with absent, zero,
+negative or non-finite extents keep the shared 0.25 m transform / 0.2 m joint
+defaults. XY extents are the existing shared metadata contract; a tall narrow
+model may need a host override until a three-dimensional bounds contract exists.
+
+At overlapping controls, a press takes the displayed hovered handle if the
+pointer has stayed at the same position and that handle remains reachable,
+visible and interactive. A moved pointer is hit-tested afresh. This applies
+to primary drags and the host's non-primary `controlPress` events.
+
 ### Events
 
 - **`overlay`**: element and gizmo boxes on screen, and the gizmo under the
@@ -282,7 +364,8 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   animatable that moves it (the `joint` a joint control names), its limits,
   and how it mimics another. It also carries `elements`, each element's id
   with the name its author gave it (`base_link`), so a host that knows a link
-  by name can find its id. `scene.robots` keeps what each event said: a
+  by name can find its id, and `issues`, what its GLB had that a repair
+  fixes. `scene.robots` keeps what each event said: a
   robot's event can come before a page has set its handler. `load`'s promise
   resolves from it.
 - **`ready`**: a robot showing in its `instance` has been drawn as it will
@@ -293,9 +376,11 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   nothing in view is ready at once. `drawn` is false when the scene gave up
   waiting to see it drawn, after 600 frames.
 - **`loadFailed`**: a load into an `instance` that did not finish, with its
-  `key` and the `error`: the GLB could not be loaded, a later load into the
-  same instance replaced it, or the instance was unloaded. `load`'s promise
-  rejects from it.
+  `key`, the `error`, its `reason` (`failed`, `replaced` or `unloaded`) and
+  the GLB's `issues`: the GLB could not be loaded, a later load into the same
+  instance replaced it, or the instance was unloaded. `load`'s promise rejects from it, with a `LoadError` for a GLB
+  the scene refused or could not load; a load its instance's unload cancelled
+  rejects at once with a plain `Error`.
 
 ### Poses
 

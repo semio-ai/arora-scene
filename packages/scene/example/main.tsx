@@ -13,7 +13,9 @@ import {
   type ControlEvent,
   type Joint,
   type OverlayFrame,
+  type Issue,
   type Pose,
+  type Repair,
   type SceneEvent,
   type SceneHandle,
   type SceneRobot,
@@ -23,6 +25,26 @@ import {
 interface Robot {
   glb: Uint8Array;
   key: string;
+}
+
+/**
+ * `?repair=nodeTransforms,zeroVertexColours` repairs every robot the page
+ * loads; without it nothing is repaired, and the log shows what each GLB
+ * needs.
+ */
+function repairParam(): Repair[] | undefined {
+  const asked = new URLSearchParams(location.search).get("repair");
+  return asked ? (asked.split(",").filter(Boolean) as Repair[]) : undefined;
+}
+
+/** A load's issues as one line: `nodeTransforms ×12 repaired`. */
+function describe(issues: Issue[]): string {
+  return issues
+    .map(
+      (i) =>
+        `${i.repair} ×${i.count} ${i.repaired ? "repaired" : "unrepaired"}`,
+    )
+    .join(", ");
 }
 
 /** `?backend=webgl2` or `?backend=webgpu` forces one; otherwise the page chooses. */
@@ -108,7 +130,7 @@ function Running({ robot: first }: { robot: Robot }) {
   // The robots shown, by the page's own id for each instance. A robot under a
   // different key in an instance swaps it; an id gone unloads it.
   const [robots, setRobots] = useState<Record<string, SceneRobot>>({
-    "robot-1": first,
+    "robot-1": { ...first, repair: repairParam() },
   });
   // The instance the forms below act on.
   const [current, setCurrent] = useState("robot-1");
@@ -152,11 +174,19 @@ function Running({ robot: first }: { robot: Robot }) {
         )
           drags.current.delete(gesture);
       setJoints((j) => ({ ...j, [event.instance]: event.joints }));
-      return note(`${event.instance} shows ${event.key ?? "a robot"}`);
+      return note(
+        `${event.instance} shows ${event.key ?? "a robot"}${
+          event.issues.length ? ` (${describe(event.issues)})` : ""
+        }`,
+      );
     }
     if (event.type === "ready") return note(`${event.instance} drawn`);
     if (event.type === "loadFailed")
-      return note(`${event.instance} refused ${event.key}: ${event.error}`);
+      return note(
+        `${event.instance} refused ${event.key}: ${event.error}${
+          event.issues.length ? ` (${describe(event.issues)})` : ""
+        }`,
+      );
     if (event.type === "controlPress")
       return note(
         `${event.button} press on ${event.key} ${JSON.stringify(
@@ -303,7 +333,11 @@ function Running({ robot: first }: { robot: Robot }) {
     const along = added.current;
     setRobots((r) => ({
       ...r,
-      [id]: { ...first, pose: { position: [along, 0, 0] } },
+      [id]: {
+        ...first,
+        pose: { position: [along, 0, 0] },
+        repair: repairParam(),
+      },
     }));
     setCurrent(id);
   };
@@ -524,6 +558,116 @@ function Running({ robot: first }: { robot: Robot }) {
             }
           >
             Select its first element
+          </button>
+        </div>
+        <h4>Annotations</h4>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              const id = scene?.robots.get(current)?.elements[0]?.id;
+              if (!scene || !id) return;
+              const at = { kind: "element", instance: current, id } as const;
+              // On the element: a dot, an arrow straight down in the world
+              // however the element turns, an arrow along the element's own
+              // X as it turns, and a dashed line to the world's origin.
+              scene.annotate({
+                op: "set",
+                key: `${current}/dot`,
+                annotation: { kind: "marker", at, color: "#facc15" },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/down`,
+                annotation: {
+                  kind: "arrow",
+                  at,
+                  direction: [0, 0, -0.3],
+                  frame: "world",
+                  color: "#f97316",
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/along`,
+                annotation: {
+                  kind: "arrow",
+                  at,
+                  direction: [0.3, 0, 0],
+                  frame: "mount",
+                  color: "#22d3ee",
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/home`,
+                annotation: {
+                  kind: "line",
+                  from: at,
+                  to: { kind: "world", position: [0, 0, 0] },
+                  dashed: true,
+                },
+              });
+            }}
+          >
+            Mark its first element
+          </button>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              const elements = scene?.robots.get(current)?.elements ?? [];
+              if (!scene || elements.length < 3) return;
+              // Through three of its elements, spread along its list: a
+              // polygon dropped to the floor and the path its points take in
+              // the air, both following the robot as it moves.
+              const step = Math.floor(elements.length / 3);
+              const points = [0, 1, 2].map((k) => ({
+                kind: "element" as const,
+                instance: current,
+                id: elements[elements.length - 1 - k * step]!.id,
+              }));
+              scene.annotate({
+                op: "set",
+                key: `${current}/support`,
+                annotation: {
+                  kind: "polygon",
+                  points,
+                  color: "#a3e635",
+                  ground: true,
+                },
+              });
+              scene.annotate({
+                op: "set",
+                key: `${current}/trace`,
+                annotation: {
+                  kind: "path",
+                  points,
+                  color: "#e879f9",
+                  dashed: true,
+                },
+              });
+            }}
+          >
+            Shade under it
+          </button>
+          <button
+            type="button"
+            disabled={!scene || !current}
+            onClick={() => {
+              for (const name of [
+                "dot",
+                "down",
+                "along",
+                "home",
+                "support",
+                "trace",
+              ])
+                scene?.annotate({ op: "remove", key: `${current}/${name}` });
+            }}
+          >
+            Clear its marks
           </button>
         </div>
         <h4>Values</h4>
