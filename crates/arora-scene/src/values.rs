@@ -743,6 +743,7 @@ mod tests {
             glb: String::new(),
             meta: Default::default(),
             joints: vec![tilt()],
+            issues: Vec::new(),
         }
     }
 

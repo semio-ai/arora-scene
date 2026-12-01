@@ -57,6 +57,71 @@ pub struct RobotAsset {
     pub meta: AssetMeta,
     /// Its joints, as the GLB declares them.
     pub joints: Vec<Joint>,
+    /// The defects its GLB had that a repair fixes, and which were repaired.
+    pub issues: Vec<Issue>,
+}
+
+/// A repair a host may ask a load to make: each fixes one defect that makes
+/// renderers disagree about a GLB ([`arora_import`] says what each does).
+/// None is made unasked, so a model that draws wrongly here is a person's to
+/// notice and fix, and a load reports what it found either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repair {
+    /// Node transforms written with `null` components, which Bevy's glTF
+    /// loader rejects, so the load fails without this.
+    NodeTransforms,
+    /// `COLOR_0` attributes that are zero on every vertex, which glTF draws
+    /// black.
+    ZeroVertexColours,
+}
+
+/// A defect a load found in its GLB: which repair fixes it, how many places
+/// it is in, and whether the load made the repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub repair: Repair,
+    pub count: usize,
+    pub repaired: bool,
+}
+
+/// Diagnoses `bytes` and makes the repairs asked for, returning what to load
+/// and what was found. A GLB the diagnosis cannot read is returned as it
+/// was, with nothing found: the load itself says why it fails.
+pub fn repair(bytes: Vec<u8>, repairs: &[Repair]) -> (Vec<u8>, Vec<Issue>) {
+    let options = arora_import::RepairOptions {
+        node_transforms: repairs.contains(&Repair::NodeTransforms),
+        zero_vertex_colours: repairs.contains(&Repair::ZeroVertexColours),
+    };
+    let repaired = match arora_import::repair(&bytes, options) {
+        Ok(repaired) => repaired,
+        Err(error) => {
+            log::warn!("could not diagnose a robot's GLB: {error}");
+            return (bytes, Vec::new());
+        }
+    };
+    let found = [
+        (
+            Repair::NodeTransforms,
+            repaired.diagnosis.node_transforms.len(),
+            options.node_transforms,
+        ),
+        (
+            Repair::ZeroVertexColours,
+            repaired.diagnosis.zero_vertex_colours.len(),
+            options.zero_vertex_colours,
+        ),
+    ];
+    let issues = found
+        .into_iter()
+        .filter(|&(_, count, _)| count > 0)
+        .map(|(repair, count, repaired)| Issue {
+            repair,
+            count,
+            repaired,
+        })
+        .collect();
+    (repaired.bytes.unwrap_or(bytes), issues)
 }
 
 /// A robot to load into an instance.
@@ -90,6 +155,7 @@ impl RobotLoad {
                 glb,
                 meta,
                 joints,
+                issues: Vec::new(),
             },
             pose: None,
         })
@@ -136,6 +202,8 @@ pub enum Outcome {
         /// Its elements, as `(id, name)`: the name is what the author called
         /// the element (a link's `base_link`), empty where unnamed.
         elements: Vec<(String, String)>,
+        /// What its GLB had that a repair fixes.
+        issues: Vec<Issue>,
     },
     /// Not loaded, and why: the GLB failed to load, or a later load into the
     /// same instance replaced it first ([`REPLACED`]), or the instance was
@@ -145,6 +213,8 @@ pub enum Outcome {
         key: Option<String>,
         glb: String,
         error: String,
+        /// What its GLB had that a repair fixes: often why it failed.
+        issues: Vec<Issue>,
     },
 }
 
@@ -393,6 +463,7 @@ pub(crate) fn finish_loads(
             glb: asset.glb.clone(),
             joints: asset.joints.clone(),
             elements: named(&asset.meta),
+            issues: asset.issues.clone(),
         });
         loaded.write(RobotLoaded {
             instance: asset.instance.clone(),
@@ -414,6 +485,7 @@ fn failed(asset: &RobotAsset, error: &str) -> Outcome {
         key: asset.key.clone(),
         glb: asset.glb.clone(),
         error: error.to_string(),
+        issues: asset.issues.clone(),
     }
 }
 
@@ -445,6 +517,86 @@ mod tests {
     use bevy::world_serialization::WorldAsset;
 
     use super::*;
+
+    /// A GLB with both defects a repair fixes: a null rotation on the node
+    /// above a joint, and a primitive whose vertex colours are all zero.
+    fn defective_glb() -> Vec<u8> {
+        let doc = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "nodes": [
+                { "rotation": [null, null, null, null], "children": [1] },
+                { "mesh": 0, "extensions": { "RobotData": { "type": "fixed",
+                    "origin": { "rotation": { "r": 1.0, "p": null, "y": null } } } } }
+            ],
+            "meshes": [{ "primitives": [{ "attributes": { "COLOR_0": 0 } }] }],
+            "buffers": [{ "byteLength": 24 }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 24 }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 2 }]
+        });
+        let mut json = serde_json::to_vec(&doc).unwrap();
+        json.resize(json.len().div_ceil(4) * 4, b' ');
+        let bin = [0u8; 24];
+        let total = 12 + 8 + json.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&json);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    fn issue(repair: Repair, repaired: bool) -> Issue {
+        Issue {
+            repair,
+            count: 1,
+            repaired,
+        }
+    }
+
+    #[test]
+    fn a_load_asking_no_repair_keeps_its_bytes_and_reports_what_it_found() {
+        let glb = defective_glb();
+        let (bytes, issues) = repair(glb.clone(), &[]);
+        assert_eq!(bytes, glb);
+        assert_eq!(
+            issues,
+            vec![
+                issue(Repair::NodeTransforms, false),
+                issue(Repair::ZeroVertexColours, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_repairs_asked_for_are_made() {
+        let glb = defective_glb();
+        let (bytes, issues) = repair(glb.clone(), &[Repair::NodeTransforms]);
+        assert_ne!(bytes, glb);
+        // What the load found is the original's; whether each was repaired
+        // is what was asked.
+        assert_eq!(
+            issues,
+            vec![
+                issue(Repair::NodeTransforms, true),
+                issue(Repair::ZeroVertexColours, false)
+            ]
+        );
+        let after = arora_import::diagnose(&bytes).unwrap();
+        assert!(after.node_transforms.is_empty());
+        assert_eq!(after.zero_vertex_colours.len(), 1);
+    }
+
+    #[test]
+    fn bytes_the_diagnosis_cannot_read_are_loaded_as_they_are() {
+        let (bytes, issues) = repair(b"not a glb".to_vec(), &[Repair::NodeTransforms]);
+        assert_eq!(bytes, b"not a glb");
+        assert!(issues.is_empty());
+    }
     use crate::controls::ControlCommand;
 
     fn asset(instance: &str, glb: &str) -> RobotAsset {
@@ -454,6 +606,7 @@ mod tests {
             glb: glb.into(),
             meta: AssetMeta::default(),
             joints: Vec::new(),
+            issues: Vec::new(),
         }
     }
 
