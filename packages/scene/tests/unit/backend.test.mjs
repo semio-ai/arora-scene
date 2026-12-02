@@ -209,3 +209,33 @@ test("winit's control-flow exception is accepted only after readiness", async (t
   });
   assert.equal((await start(new Canvas(), {}, replacement([]), async () => wasm)).backend, "webgpu");
 });
+
+// Detail is fixed by the renderer. The browser passes its observed fallback
+// flag and preserves a request, but never fabricates an effective level.
+for (const detail of [undefined, "full", "reduced"]) {
+  test(`detail ${detail ?? "automatic"} preserves the request and actual readiness`, async (t) => {
+    browser(t, undefined);
+    let mounted;
+    const actual = detail ?? "reduced";
+    const wasm = module("webgl2", (emit) => emit(ready("webgl2", { software: true, detail: actual })));
+    const mount = wasm.mount;
+    wasm.mount = (canvas, json) => { mounted = JSON.parse(json); mount(canvas, json); };
+    const handle = await start(new Canvas(), detail ? { detail } : {}, replacement([]), async () => wasm);
+    assert.equal(mounted.detail, detail);
+    assert.equal(mounted.softwareAdapter, true);
+    assert.equal(mounted.scaleFactor, undefined);
+    const events = [];
+    handle.onEvent((event) => events.push(event));
+    assert.equal(events[0].software, true);
+    assert.equal(events[0].detail, actual);
+  });
+}
+
+test("detail stays an actual renderer report when a probe gives no adapter name", async (t) => {
+  browser(t, hardware(), "");
+  const wasm = module("webgpu", (emit) => emit(ready("webgpu", { detail: "reduced" })));
+  const handle = await start(new Canvas(), { detail: "full" }, replacement([]), async () => wasm);
+  const events = [];
+  handle.onEvent((event) => events.push(event));
+  assert.equal(events[0].detail, "reduced");
+});

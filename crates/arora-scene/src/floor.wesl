@@ -145,23 +145,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     colour = mix(colour, surface.minor_colour.rgb, minor * fade);
     colour = mix(colour, surface.major_colour.rgb, major * fade);
 
-    // The same view depth Bevy's own shading uses to choose a cascade.
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z
-    ), in.world_position);
-    let normal = normalize(in.world_normal);
+    // The reduced shader retains both grid families and below-floor warnings,
+    // but avoids the floor's directional shadow texture reads.
+    @if(!REDUCED_FLOOR) {
+        // The same view depth Bevy's own shading uses to choose a cascade.
+        let view_z = dot(vec4<f32>(
+            view_bindings::view.view_from_world[0].z,
+            view_bindings::view.view_from_world[1].z,
+            view_bindings::view.view_from_world[2].z,
+            view_bindings::view.view_from_world[3].z
+        ), in.world_position);
+        let normal = normalize(in.world_normal);
 
-    var lit = 1.0;
-    for (var i: u32 = 0u; i < view_bindings::lights.n_directional_lights; i++) {
-        let flags = view_bindings::lights.directional_lights[i].flags;
-        if (flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-            lit = min(lit, shadows::fetch_directional_shadow(i, in.world_position, normal, view_z, in.position.xy));
+        var lit = 1.0;
+        for (var i: u32 = 0u; i < view_bindings::lights.n_directional_lights; i++) {
+            let flags = view_bindings::lights.directional_lights[i].flags;
+            if (flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+                lit = min(lit, shadows::fetch_directional_shadow(i, in.world_position, normal, view_z, in.position.xy));
+            }
         }
+        colour *= mix(1.0 - surface.shadow, 1.0, lit);
     }
-    colour *= mix(1.0 - surface.shadow, 1.0, lit);
 
     if depth > surface.tolerance {
         // Within the waterline's width of where the surface sinks past the

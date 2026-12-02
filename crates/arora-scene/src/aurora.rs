@@ -282,7 +282,11 @@ impl Plugin for AuroraPlugin {
                 Update,
                 (
                     show_at_night.run_if(resource_changed::<Stage>),
-                    tint.run_if(resource_changed::<Aurora>.or_eager(resource_changed::<Stage>)),
+                    tint.run_if(
+                        resource_changed::<Aurora>
+                            .or_eager(resource_changed::<Stage>)
+                            .or_eager(resource_changed::<SceneOptions>),
+                    ),
                     bound.run_if(resource_changed::<Aurora>),
                 ),
             );
@@ -386,7 +390,9 @@ fn tint(
                 colour_scale: aurora.colour_scale,
                 colour_speed: aurora.colour_speed,
                 colour_lift: aurora.colour_lift,
-                time: if stage.environment == Environment::StillSky {
+                time: if stage.environment == Environment::StillSky
+                    || opts.detail == crate::Detail::Reduced
+                {
                     0.0
                 } else {
                     -1.0
@@ -463,6 +469,35 @@ mod tests {
                     .clone()
             })
             .collect()
+    }
+
+    #[test]
+    fn reduced_sky_keeps_curtains_and_reuses_the_still_sky_time() {
+        let (mut world, curtains) = world();
+        world.resource_mut::<Stage>().environment = Environment::StillSky;
+        world.run_system_once(show_at_night).unwrap();
+        world.run_system_once(tint).unwrap();
+        let still = uniforms(&world, &curtains);
+
+        world.resource_mut::<Stage>().environment = Environment::Sky;
+        world.resource_mut::<SceneOptions>().detail = crate::Detail::Reduced;
+        for _ in 0..3 {
+            world.run_system_once(show_at_night).unwrap();
+            world.run_system_once(tint).unwrap();
+            assert_eq!(
+                uniforms(&world, &curtains),
+                still,
+                "same visible sky, held clock"
+            );
+            assert!(curtains.iter().all(|entity| {
+                world.get::<Visibility>(*entity) == Some(&Visibility::Inherited)
+            }));
+        }
+        world.resource_mut::<SceneOptions>().detail = crate::Detail::Full;
+        world.run_system_once(tint).unwrap();
+        assert!(uniforms(&world, &curtains)
+            .iter()
+            .all(|uniform| uniform.time < 0.0));
     }
 
     #[test]

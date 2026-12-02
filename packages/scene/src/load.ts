@@ -475,7 +475,12 @@ export async function start(
     });
     try {
       try {
-        wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify(options));
+        // Retain the explicit detail request. Rust resolves automatic from its
+        // actual adapter plus a browser-reported fallback adapter flag.
+        wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify({
+          ...options,
+          softwareAdapter: attempt.software,
+        }));
       } catch (error) {
         // winit hands its event loop to the browser with this exception.
         if (!String(error).includes("Using exceptions for control flow")) throw error;

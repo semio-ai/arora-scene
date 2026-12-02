@@ -50,7 +50,7 @@ use arora_visuals::camera_input::{CameraBindings, CameraFloor, CameraInputPlugin
 use arora_visuals::ghost::{Ghost, GhostLook};
 use arora_visuals::instance::InstanceSystems;
 use arora_visuals::joint_gizmo::{JointGizmo, JointMotion};
-use arora_visuals::outline::OutlineOverlay;
+use arora_visuals::outline::{OutlineOverlay, OutlineSamples, OutlineView};
 use arora_visuals::overlay::{GizmoKind, Overlay, OverlayPlugin};
 use arora_visuals::transform_gizmo::{
     GizmoPart, GizmoSpace, TransformGizmo, TransformGizmoPlugin, TransformMode, TransformModes,
@@ -60,6 +60,29 @@ use bevy::camera_controller::pan_orbit_camera::extensions::look_to::LookToTrigge
 use bevy::camera_controller::pan_orbit_camera::prelude::{OrbitConstraint, PanOrbitCamera};
 use bevy::math::DVec3;
 
+/// Rendering work selected once when a scene starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    #[default]
+    Full,
+    Reduced,
+}
+
+impl Detail {
+    /// An explicit request wins; automatic uses reduced work on software.
+    pub fn resolve(requested: Option<Self>, software: bool) -> Self {
+        requested.unwrap_or(if software { Self::Reduced } else { Self::Full })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Reduced => "reduced",
+        }
+    }
+}
+
 /// How the scene draws, independent of how a host chose it.
 ///
 /// Deliberately not the CLI. A wasm host has no flags, and a measurement
@@ -68,6 +91,8 @@ use bevy::math::DVec3;
 /// rather than a setting it declares.
 #[derive(Resource, Clone)]
 pub struct SceneOptions {
+    /// The fixed rendering detail. Browser hosts resolve automatic from the adapter.
+    pub detail: Detail,
     /// Hold the camera still instead of orbiting, to separate the cost of a
     /// moving view from the cost of the scene.
     pub still: bool,
@@ -139,6 +164,7 @@ pub struct SceneOptions {
 impl Default for SceneOptions {
     fn default() -> Self {
         Self {
+            detail: Detail::Full,
             still: false,
             angle: 0.0,
             pitch: 0.4,
@@ -163,6 +189,36 @@ impl Default for SceneOptions {
             panel: false,
             frames: toggles::Frames::Off,
             frame_style: toggles::FrameStyle::Arrows,
+        }
+    }
+}
+
+type DetailCamera = (
+    Entity,
+    Option<&'static mut Msaa>,
+    Option<&'static mut OutlineView>,
+);
+
+/// Apply the fixed reduced level to every camera before render extraction.
+/// Full leaves each camera's original multisampling and outline untouched.
+fn apply_detail(
+    mut commands: Commands,
+    opts: Res<SceneOptions>,
+    mut cameras: Query<DetailCamera, With<Camera>>,
+) {
+    if opts.detail != Detail::Reduced {
+        return;
+    }
+    for (entity, msaa, outline) in &mut cameras {
+        if let Some(mut msaa) = msaa {
+            msaa.set_if_neq(Msaa::Off);
+        } else {
+            commands.entity(entity).insert(Msaa::Off);
+        }
+        if let Some(mut outline) = outline {
+            if outline.samples != OutlineSamples::Reduced {
+                outline.samples = OutlineSamples::Reduced;
+            }
         }
     }
 }
@@ -222,6 +278,11 @@ impl Plugin for ScenePlugin {
         .init_resource::<OrbitHeld>()
         .init_resource::<Capture>()
         .add_systems(Startup, setup)
+        // Also covers mask, auxiliary and face cameras created after startup.
+        .add_systems(
+            PostUpdate,
+            apply_detail.before(arora_visuals::active_area::FramingSystems),
+        )
         .add_plugins(robot_requests)
         // In the shared Index stage: before the control commands, so a robot
         // indexed this frame is there for both passes — one indexed between
@@ -2169,5 +2230,75 @@ mod tests {
                 "{from:?} faces {facing:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_detail_uses_software_and_explicit_requests_always_win() {
+        assert_eq!(Detail::resolve(None, true), Detail::Reduced);
+        assert_eq!(Detail::resolve(None, false), Detail::Full);
+        for software in [true, false] {
+            assert_eq!(Detail::resolve(Some(Detail::Full), software), Detail::Full);
+            assert_eq!(
+                Detail::resolve(Some(Detail::Reduced), software),
+                Detail::Reduced
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_detail_covers_existing_and_later_cameras_without_resizing() {
+        let mut app = App::new();
+        app.insert_resource(SceneOptions {
+            detail: Detail::Reduced,
+            ..default()
+        })
+        .add_systems(PostUpdate, apply_detail);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Msaa::Sample4, OutlineView::default()))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Off));
+        assert_eq!(
+            app.world().get::<OutlineView>(camera).unwrap().samples,
+            OutlineSamples::Reduced
+        );
+        let later = app
+            .world_mut()
+            .spawn((Camera::default(), Msaa::Sample8))
+            .id();
+        let bare = app.world_mut().spawn(Camera::default()).id();
+        app.update();
+        for entity in [camera, later, bare] {
+            assert_eq!(app.world().get::<Msaa>(entity), Some(&Msaa::Off));
+            assert!(app
+                .world()
+                .get::<Camera>(entity)
+                .unwrap()
+                .viewport
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn full_detail_preserves_camera_and_outline_defaults() {
+        let mut app = App::new();
+        app.insert_resource(SceneOptions::default())
+            .add_systems(PostUpdate, apply_detail);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Msaa::Sample4, OutlineView::default()))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Sample4));
+        assert_eq!(
+            app.world().get::<OutlineView>(camera).unwrap().samples,
+            OutlineSamples::Full
+        );
     }
 }

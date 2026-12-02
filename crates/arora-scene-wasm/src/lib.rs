@@ -31,7 +31,7 @@ use arora_scene::robots::{
 };
 use arora_scene::stage::{BelowFloor, Environment, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
-use arora_scene::{SceneOptions, ScenePlugin};
+use arora_scene::{Detail, SceneOptions, ScenePlugin};
 use arora_visuals::active_area::ActiveArea;
 use arora_visuals::annotation::{AnnotationCommand, AnnotationCommands};
 use arora_visuals::camera_input::CameraBindings;
@@ -503,6 +503,10 @@ fn take_requests(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Options {
+    // Fixed detail request; absent waits for the actual adapter.
+    detail: Option<Detail>,
+    // Browser-probed fallback status when the renderer name is unavailable.
+    software_adapter: bool,
     /// Cast shadows. On unless turned off.
     shadows: Option<bool>,
     /// `"dark"` (the default) or `"light"`.
@@ -535,6 +539,7 @@ impl Options {
     /// The scene's starting settings, before the browser's benchmark overrides.
     fn scene_options(&self) -> SceneOptions {
         SceneOptions {
+            detail: self.detail.unwrap_or_default(),
             shadows: self.shadows.unwrap_or(true),
             theme: match self.theme.as_deref() {
                 Some("light") => Theme::Light,
@@ -677,6 +682,13 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         ..opts.scene_options()
     })
     .insert_resource(below)
+    .insert_resource(DetailRequest {
+        requested: opts.detail,
+        software: opts.software_adapter,
+        resolved: false,
+    })
+    .add_systems(PreStartup, resolve_detail)
+    .add_systems(First, resolve_detail)
     .add_systems(Startup, keep_waker)
     .add_systems(Last, emit_scene_ready)
     .add_systems(
@@ -1196,10 +1208,46 @@ fn software_adapter(name: &str) -> bool {
         .any(|marker| name.contains(marker))
 }
 
+#[derive(Resource)]
+struct DetailRequest {
+    requested: Option<Detail>,
+    software: bool,
+    resolved: bool,
+}
+
+impl DetailRequest {
+    fn confirm(&mut self, opts: &mut SceneOptions, adapter_name: &str) {
+        if self.resolved {
+            return;
+        }
+        self.software |= software_adapter(adapter_name);
+        opts.detail = Detail::resolve(self.requested, self.software);
+        self.resolved = true;
+    }
+}
+
+/// Resolve automatic exactly once from the renderer and the browser's probe.
+fn resolve_detail(
+    adapter: Option<Res<RenderAdapterInfo>>,
+    mut request: ResMut<DetailRequest>,
+    mut opts: ResMut<SceneOptions>,
+) {
+    if request.resolved {
+        return;
+    }
+    let Some(adapter) = adapter else { return };
+    request.confirm(&mut opts, &adapter.name);
+}
+
 /// Report the renderer's actual adapter once it exists. Bevy installs this
 /// resource in the main world after its asynchronous renderer setup finishes.
-fn emit_scene_ready(adapter: Option<Res<RenderAdapterInfo>>, mut sent: Local<bool>) {
-    if *sent {
+fn emit_scene_ready(
+    adapter: Option<Res<RenderAdapterInfo>>,
+    request: Res<DetailRequest>,
+    opts: Res<SceneOptions>,
+    mut sent: Local<bool>,
+) {
+    if *sent || !request.resolved {
         return;
     }
     let Some(adapter) = adapter else { return };
@@ -1210,9 +1258,8 @@ fn emit_scene_ready(adapter: Option<Res<RenderAdapterInfo>>, mut sent: Local<boo
             "webgl2"
         },
         adapter: &adapter.name,
-        software: software_adapter(&adapter.name),
-        // TODO(semio-agent): report the effective detail once configurable.
-        detail: "full",
+        software: request.software,
+        detail: opts.detail.as_str(),
     });
     *sent = true;
 }
@@ -1460,6 +1507,49 @@ fn emit_pointer_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_detail_waits_for_actual_adapter_and_resolves_once() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(SceneOptions::default());
+        world.insert_resource(DetailRequest {
+            requested: None,
+            software: false,
+            resolved: false,
+        });
+        world.run_system_once(resolve_detail).unwrap();
+        assert!(!world.resource::<DetailRequest>().resolved);
+        let mut request = world.remove_resource::<DetailRequest>().unwrap();
+        let mut opts = world.resource_mut::<SceneOptions>();
+        request.confirm(&mut opts, "ANGLE SwiftShader");
+        assert_eq!(opts.detail, Detail::Reduced);
+        assert!(request.software);
+        request.confirm(&mut opts, "Hardware GPU");
+        assert_eq!(opts.detail, Detail::Reduced, "fixed at mount");
+    }
+
+    #[test]
+    fn explicit_full_wins_on_software_and_probe_fallback_is_honoured() {
+        for requested in [None, Some(Detail::Full), Some(Detail::Reduced)] {
+            let mut opts = SceneOptions::default();
+            let mut request = DetailRequest {
+                requested,
+                software: true,
+                resolved: false,
+            };
+            request.confirm(&mut opts, "");
+            assert_eq!(opts.detail, requested.unwrap_or(Detail::Reduced));
+            assert!(request.software);
+        }
+        assert!(serde_json::from_str::<Options>(r#"{"detail":"other"}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<Options>(r#"{"detail":"full"}"#)
+                .unwrap()
+                .detail,
+            Some(Detail::Full)
+        );
+    }
 
     #[test]
     fn mount_json_accepts_both_contract_shapes_without_changing_ids() {

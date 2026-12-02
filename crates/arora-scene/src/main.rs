@@ -318,6 +318,7 @@ fn main() {
     })
     .add_plugins(ScenePlugin)
     .insert_resource(SceneOptions {
+        detail: arora_scene::Detail::Full,
         still: cli.still,
         angle: cli.angle,
         pitch: cli.pitch,
