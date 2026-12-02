@@ -515,6 +515,17 @@ per screen, named or unnamed, keyed by the host's instance id and element id.
 A swap rebuilds the surfaces for the replacement robot; an unload releases
 the quads and their owned images, meshes and materials.
 
+The browser's loaded event lists each screen's element id and pixel dimensions.
+A host supplies an ImageData or ImageBitmap with setScreenImage(instance, element,
+image), stretched to that screen; null restores its drawn target. Supplied images
+survive a model swap and are dropped on explicit unload. screenState reads the
+confirmed current source without queuing a write. An untouched drawn target
+starts in the theme's palette ground colour.
+
+setMounts records a list once per instance, including face ids against declared
+screen elements. The list survives a swap; changing it requires unloading and
+reloading the instance. Instance mounts are reported as unsupported.
+
 A Rust host reads the current targets through `screens::Screens`.
 `mount_screen` remains a native compatibility seam: before startup it reserves
 the first screen's target, and the same runtime system attaches it to the
@@ -586,10 +597,6 @@ Three rules hold the model together:
 
 ## Known gaps
 
-- **An untouched screen starts blank.** Runtime loads create its surface and
-  report its dimensions. A host can supply pixels with `setScreenImage`, mount
-  a face, or render through the current Rust `screens::Screens` target. An
-  untouched target starts in the theme's palette ground colour.
 - **The native tool's joint mount reads the GLB up front.** `mount_joint`
   describes the robot the tool started with, not one swapped in later. The
   browser package does not use it: its joint controls come from the robot
