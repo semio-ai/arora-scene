@@ -16,7 +16,7 @@ nothing.
 | -- | -- |
 | `crates/arora-scene` | The scene as a Bevy library, with no window and no browser in it, and the native tooling behind its `cli` feature: a test window, a tuning panel, offscreen timing. |
 | `crates/arora-scene-wasm` | The browser host: the wasm module the npm package loads. One build per GPU backend, because Bevy chooses its backend at compile time. |
-| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
+| `packages/scene` | `@semio-ai/arora-scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
 
 The npm package is the product. The crates are its source and the native
 tools around it, and are not published.
@@ -25,9 +25,9 @@ tools around it, and are not published.
 
 ```
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.129   # must equal the wasm-bindgen crate in Cargo.lock
+cargo install wasm-bindgen-cli --version '=0.2.129' --locked # must equal Cargo.lock
 cd packages/scene
-npm install
+npm ci
 npm run build:wasm    # both backends into wasm/, about five minutes each from cold
 npm run dev           # the example page
 ```
@@ -38,19 +38,19 @@ build still works. A wasm-bindgen CLI at any other version than the crate's
 fails the build with a schema mismatch, so `WASM_BINDGEN` can point at a
 specific binary.
 
-**Using it from another project.** The package is not published yet, so
+**Using it from another project.** Until the first prerelease is published,
 depend on this checkout: build the wasm and the package (`npm run build:wasm`
-and `npm run build`), then `"@semio/scene": "file:<path>/packages/scene"`.
-The package's `exports` carry a `source` condition, so a bundler set to read
-it builds from `src/` rather than `dist/`. Either way the `wasm/` modules
-must be built first: they are generated, not committed.
+and `npm run build`), then `"@semio-ai/arora-scene": "file:<path>/packages/scene"`.
+The package exports its built `dist/` entry and types. Both `wasm/` backends
+must be built first: they are generated, not committed. Once a prerelease is
+published, pin its exact version, for example `"@semio-ai/arora-scene": "0.1.0-next.0"`.
 
-**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+**Vite consumers:** exclude `@semio-ai/arora-scene` from dependency prebundling so
 wasm-bindgen's relative WASM URL stays beside its glue module:
 
 ```ts
 optimizeDeps: {
-  exclude: ["@semio/scene"],
+  exclude: ["@semio-ai/arora-scene"],
   include: ["react", "react/jsx-runtime", "react-dom/client"],
 }
 ```
@@ -73,10 +73,57 @@ best.
 The workspace patches `bevy_pbr` so `StandardMaterial` draws on Safari's
 WebGPU; the root `Cargo.toml` says why and when to drop it.
 
+## Releasing the npm package
+
+Prereleases use `0.1.0-next.<n>` and the npm dist-tag `next`, leaving `latest`
+unchanged. A maintainer releases by pushing `scene-v<version>`, which must
+match `packages/scene/package.json` exactly. For example, after `0.1.0-next.0`,
+a person prepares the next version from the repository root:
+
+```sh
+npm pkg set --prefix packages/scene version=0.1.0-next.1
+git add packages/scene/package.json
+git commit -m "Release scene 0.1.0-next.1"
+git push origin HEAD
+```
+
+After that version commit is reviewed and on the release branch, a person
+runs these commands at that commit:
+
+```sh
+git tag scene-v0.1.0-next.1
+git push origin scene-v0.1.0-next.1
+```
+
+The workflow's `SCENE_PACKAGE_NAME` is the release-name setting; its current
+default is `@semio-ai/arora-scene`. Set that one value when the package name is
+settled. Before installing or building, the workflow applies it to the package
+manifest and the lockfile's root metadata. It checks the packed manifest against
+that value, so publishing and provenance use the same effective package name.
+
+Before the first release, ensure npm publishing access to
+`@semio-ai/arora-scene` and provide the repository secret `NPM_TOKEN` with access
+to that package. The workflow has `id-token: write` for npm provenance
+and publishes the scoped package publicly. Agents prepare the changes;
+maintainers create secrets and push release tags.
+
+The `Scene package` workflow checks the prerelease version and tag, installs
+exactly `wasm-bindgen-cli` 0.2.129, builds **both** backends with
+`npm run build:wasm`, runs `npm pack`, and publishes that CI-built archive
+with `npm publish --tag next --provenance --access public`. Pull requests that
+change the workflow or package manifest perform the same build and pack,
+then `npm publish --dry-run --tag next`; they receive no npm token and never
+publish. Check that pull-request run before releasing. Only a pushed,
+matching `scene-v*` tag can publish, and stable versions are refused.
+
+Published archives always come from CI. A local wasm build can embed local
+filesystem paths in panic messages; use local packs only for development,
+and never upload or publish one as a release.
+
 ## The JavaScript API
 
 ```ts
-import { Scene, type SceneHandle, type SceneEvent } from "@semio/scene";
+import { Scene, type SceneHandle, type SceneEvent } from "@semio-ai/arora-scene";
 
 <Scene
   robots={{                         // by the host's own id for each instance
