@@ -28,6 +28,7 @@ profile = ["bevy/trace", "bevy/debug"]
 [dependencies]
 arora-scene = { path = "../arora-scene", default-features = false }
 arora-visuals = { workspace = true, features = ["view"] }
+vizij-face-layer = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
