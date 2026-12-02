@@ -360,6 +360,15 @@ interface Pending {
   reject: (error: Error) => void;
   /** Its instance was unloaded after it was asked for. */
   unloaded?: true;
+  /** A later load or unload intentionally ended this request. */
+  retired?: true;
+}
+
+const loadRequests = new WeakMap<Promise<void>, Pending>();
+
+/** @internal Whether a robot load ended by a later request, not a model error. */
+export function wasLoadRetired(request: Promise<void>): boolean {
+  return loadRequests.get(request)?.retired === true;
 }
 
 /** What the package knows of one instance. */
@@ -565,6 +574,10 @@ export async function start(
       if (event.type === "loaded" || event.type === "loadFailed") {
         const held = instance(event.instance);
         const settled = held.pending.shift();
+        if (
+          settled && event.type === "loadFailed" &&
+          (event.reason === "replaced" || event.reason === "unloaded")
+        ) settled.retired = true;
         // A load whose instance was unloaded since is answered already, and
         // what it loaded is going: the scene takes it away next frame.
         if (settled?.unloaded) {
@@ -743,6 +756,7 @@ export async function start(
       // answer, so a load asked for after this one settles on its own.
       for (const waiting of held.pending) {
         if (waiting.unloaded) continue;
+        waiting.retired = true;
         waiting.reject(new Error("its instance was unloaded"));
         waiting.unloaded = true;
       }
@@ -772,9 +786,11 @@ export async function start(
         );
       }
       robotIds.add(id);
-      const settled = new Promise<void>((resolve, reject) =>
-        held.pending.push({ key, resolve, reject }),
-      );
+      let request!: Pending;
+      const settled = new Promise<void>((resolve, reject) => {
+        request = { key, resolve, reject };
+        held.pending.push(request);
+      });
       const loading = {
         key,
         done: settled.finally(() => {
@@ -782,6 +798,7 @@ export async function start(
         }),
       };
       held.loading = loading;
+      loadRequests.set(loading.done, request);
       return loading.done;
     },
     onEvent(handler) {
