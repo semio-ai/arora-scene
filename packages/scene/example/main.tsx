@@ -198,6 +198,7 @@ function Running({ robot: first }: { robot: Robot }) {
           event.handle,
         )} at ${event.position.map((v) => Math.round(v)).join(",")}`,
       );
+    if (event.type !== "control") return;
     const scene = sceneRef.current;
     if (event.phase !== "move") {
       const held = Object.entries(event.modifiers)
