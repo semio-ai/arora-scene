@@ -95,6 +95,12 @@ git tag scene-v0.1.0-next.1
 git push origin scene-v0.1.0-next.1
 ```
 
+The workflow's `SCENE_PACKAGE_NAME` is the release-name setting; its current
+default is `@semio-ai/arora-scene`. Set that one value when the package name is
+settled. Before installing or building, the workflow applies it to the package
+manifest and the lockfile's root metadata. It checks the packed manifest against
+that value, so publishing and provenance use the same effective package name.
+
 Before the first release, ensure npm publishing access to
 `@semio-ai/arora-scene` and provide the repository secret `NPM_TOKEN` with access
 to that package. The workflow has `id-token: write` for npm provenance
