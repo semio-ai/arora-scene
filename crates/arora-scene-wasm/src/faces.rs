@@ -1,9 +1,11 @@
 //! A host's face requests and the state confirmed by the render-only layer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use arora_scene::robots::{Outcome, RobotAsset, RobotLoad, RobotOutcomes, RobotRequestSystems};
+use arora_scene::robots::{
+    Incoming, Outcome, RobotAsset, RobotLoad, RobotOutcomes, RobotRequestSystems,
+};
 use arora_scene::stage::{Palette, Stage};
 use arora_visuals::instance::{EntityInstance, InstanceIndex, InstanceSystems};
 use arora_visuals::meta::AssetMeta;
@@ -203,6 +205,12 @@ enum LoadResult {
 #[derive(Resource, Default)]
 pub(crate) struct Faces(HashMap<String, FaceSlot>);
 
+impl Faces {
+    pub(crate) fn reserved(&self, face: &str) -> bool {
+        self.0.get(face).is_some_and(|slot| slot.reserved)
+    }
+}
+
 struct FaceRead {
     root: Entity,
     indexed: bool,
@@ -215,11 +223,27 @@ thread_local! {
     /// Updated after the layer's intake and application, without queuing a
     /// request or copying its entire value table for each reader.
     static READS: RefCell<HashMap<String, FaceRead>> = RefCell::default();
+    static READ_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Called at app construction and by the host after teardown.
 pub(crate) fn clear_read_state() {
     READS.with(|reads| reads.borrow_mut().clear());
+    READ_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
+}
+
+#[derive(Resource)]
+struct ReadLifetime(u64);
+
+impl Drop for ReadLifetime {
+    fn drop(&mut self) {
+        if READ_GENERATION
+            .try_with(|generation| generation.get() == self.0)
+            .unwrap_or(false)
+        {
+            let _ = READS.try_with(|reads| reads.borrow_mut().clear());
+        }
+    }
 }
 
 pub(crate) fn value(face: &str, target: &str, feature: Option<&str>) -> Option<FaceValue> {
@@ -258,6 +282,7 @@ pub(crate) struct FacesPlugin;
 impl Plugin for FacesPlugin {
     fn build(&self, app: &mut App) {
         clear_read_state();
+        app.insert_resource(ReadLifetime(READ_GENERATION.with(Cell::get)));
         // This plugin is installed before DefaultPlugins, since the layer
         // registers an independent memory source before AssetPlugin builds.
         app.add_plugins(FaceLayerPlugin {
@@ -267,6 +292,8 @@ impl Plugin for FacesPlugin {
         .init_resource::<Faces>()
         .init_resource::<FaceRequests>()
         .init_resource::<RefusedRobotLoads>()
+        .init_resource::<arora_scene::mounts::Mounts>()
+        .init_resource::<arora_scene::screens::Screens>()
         .init_resource::<FaceTargets>()
         .init_resource::<FaceBindings>()
         .init_resource::<FaceOutcomes>()
@@ -282,6 +309,47 @@ impl Plugin for FacesPlugin {
         .add_systems(Update, wake_for_pending_faces.after(observe_layer))
         .add_systems(Update, wake_for_targets.after(FaceTargetSystems));
     }
+}
+
+/// Installs the actual scene-to-face adapter after both plugins are present.
+pub(crate) fn install_screen_adapter(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        refresh_targets
+            .after(RobotRequestSystems)
+            .before(FaceRequestSystems),
+    )
+    .add_systems(Update, refresh_targets.in_set(FaceTargetSystems));
+}
+
+type LiveRobots<'w, 's> = Query<'w, 's, (Entity, &'static RobotAsset), Without<Incoming>>;
+
+/// A valid logical binding can wait for its new physical image on swap.
+fn refresh_targets(
+    mounts: Res<arora_scene::mounts::Mounts>,
+    screens: Res<arora_scene::screens::Screens>,
+    robots: LiveRobots,
+    mut bindings: ResMut<FaceBindings>,
+    mut targets: ResMut<FaceTargets>,
+) {
+    let candidates = mounts.faces().filter_map(|(instance, element, face)| {
+        let (root, _) = robots.iter().find(|(_, asset)| {
+            asset.instance == instance
+                && asset.screens.iter().any(|screen| screen.element == element)
+        })?;
+        let image = screens
+            .0
+            .get(&(instance.to_owned(), element.to_owned()))
+            .filter(|surface| surface.root == root)
+            .map(|surface| surface.target.clone());
+        Some(MountedFaceTarget {
+            face: face.to_owned(),
+            instance: instance.to_owned(),
+            element: element.to_owned(),
+            image,
+        })
+    });
+    targets.0 = bindings.resolve(candidates);
 }
 
 fn forward_requests(world: &mut World) {
@@ -566,8 +634,8 @@ fn blank_retired_targets(world: &mut World, targets: HashSet<AssetId<Image>>) {
             continue;
         }
         blank.resize(bytes, 0);
-        for rgba in blank.chunks_exact_mut(4) {
-            rgba.copy_from_slice(&pixel);
+        for rgba in blank.as_chunks_mut::<4>().0 {
+            *rgba = pixel;
         }
         image.data = Some(blank);
     }
@@ -598,7 +666,7 @@ fn wake_for_targets(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bevy::asset::io::memory::{Dir, MemoryAssetReader};
     use bevy::asset::io::AssetSourceBuilder;
@@ -635,7 +703,7 @@ mod tests {
         app
     }
 
-    fn face_glb() -> Vec<u8> {
+    pub(crate) fn face_glb() -> Vec<u8> {
         let fixed = |value: serde_json::Value| json!({"animated": false, "value": value});
         let mut json = serde_json::to_vec(&json!({
             "asset": {"version": "2.0"},
@@ -773,6 +841,25 @@ mod tests {
     }
 
     #[test]
+    fn dropping_an_old_app_keeps_new_receipts_and_current_teardown_clears_them() {
+        let first = app();
+        let mut next = app();
+        load(&mut next, "face");
+        wait_loaded(&mut next, "face");
+        next.world_mut().write_message(FaceCommand::SetValue {
+            face: "face".into(),
+            target: "slide".into(),
+            feature: None,
+            value: FaceValue::Scalar(0.7),
+        });
+        next.update();
+        drop(first);
+        assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.7)));
+        drop(next);
+        assert_eq!(value("face", "slide", None), None);
+    }
+
+    #[test]
     fn the_actual_face_target_is_set_and_cleared() {
         let mut app = app();
         let image = target(&mut app);
@@ -899,8 +986,10 @@ mod tests {
         let data = images.get(&image).unwrap().data.as_ref().unwrap();
         assert_eq!(data.len(), 120 * 80 * 4);
         assert!(data
-            .chunks_exact(4)
-            .all(|pixel| pixel == expected.as_slice()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel == &expected));
         // A subsequent upload consumes this clear too; no face remains to retire.
         app.world_mut()
             .resource_mut::<Assets<Image>>()
