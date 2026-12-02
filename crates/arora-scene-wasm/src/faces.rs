@@ -100,14 +100,16 @@ pub(crate) struct MountedFaceTarget {
     pub face: String,
     pub instance: String,
     pub element: String,
-    pub image: Handle<Image>,
+    /// None while a still-valid screen is recreating its drawn target.
+    pub image: Option<Handle<Image>>,
 }
 
 type ScreenKey = (String, String);
 type BindingConflict = (String, ScreenKey, ScreenKey);
 
 /// One screen owns each face. Image overrides change a screen's material,
-/// not its ownership: every valid mounted screen stays in the candidates.
+/// not its ownership: every valid mounted screen stays in the candidates,
+/// including a screen whose replacement target is not derived yet.
 #[derive(Resource, Default)]
 pub(crate) struct FaceBindings {
     owners: HashMap<String, ScreenKey>,
@@ -119,7 +121,8 @@ impl FaceBindings {
         &mut self,
         candidates: impl IntoIterator<Item = MountedFaceTarget>,
     ) -> HashMap<String, Handle<Image>> {
-        let mut groups: BTreeMap<String, BTreeMap<ScreenKey, Handle<Image>>> = BTreeMap::new();
+        let mut groups: BTreeMap<String, BTreeMap<ScreenKey, Option<Handle<Image>>>> =
+            BTreeMap::new();
         for candidate in candidates {
             groups
                 .entry(candidate.face)
@@ -142,7 +145,9 @@ impl FaceBindings {
                 .entry(face.clone())
                 .or_insert_with(|| screens.keys().next().unwrap().clone())
                 .clone();
-            targets.insert(face.clone(), screens[&owner].clone());
+            if let Some(image) = &screens[&owner] {
+                targets.insert(face.clone(), image.clone());
+            }
             for screen in screens.keys().filter(|screen| **screen != owner) {
                 let conflict = (face.clone(), owner.clone(), screen.clone());
                 if !self.warned.contains(&conflict) {
@@ -212,6 +217,11 @@ thread_local! {
     static READS: RefCell<HashMap<String, FaceRead>> = RefCell::default();
 }
 
+/// Called at app construction and by the host after teardown.
+pub(crate) fn clear_read_state() {
+    READS.with(|reads| reads.borrow_mut().clear());
+}
+
 pub(crate) fn value(face: &str, target: &str, feature: Option<&str>) -> Option<FaceValue> {
     READS.with(|reads| {
         reads
@@ -247,6 +257,7 @@ pub(crate) struct FacesPlugin;
 
 impl Plugin for FacesPlugin {
     fn build(&self, app: &mut App) {
+        clear_read_state();
         // This plugin is installed before DefaultPlugins, since the layer
         // registers an independent memory source before AssetPlugin builds.
         app.add_plugins(FaceLayerPlugin {
@@ -595,7 +606,6 @@ mod tests {
     use serde_json::json;
 
     fn app() -> App {
-        READS.with(|reads| reads.borrow_mut().clear());
         let mut app = App::new();
         app.register_asset_source(
             "host-model",
@@ -743,6 +753,23 @@ mod tests {
             app.world().get::<Transform>(shape).unwrap().translation,
             Vec3::new(0.1, 0.2, 0.3),
         );
+    }
+
+    #[test]
+    fn constructing_a_new_app_clears_the_previous_direct_reads() {
+        let mut first = app();
+        load(&mut first, "face");
+        wait_loaded(&mut first, "face");
+        first.world_mut().write_message(FaceCommand::SetValue {
+            face: "face".into(),
+            target: "slide".into(),
+            feature: None,
+            value: FaceValue::Scalar(0.4),
+        });
+        first.update();
+        assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.4)));
+        let _next = app();
+        assert_eq!(value("face", "slide", None), None);
     }
 
     #[test]
@@ -942,7 +969,7 @@ mod tests {
             face: face.into(),
             instance: instance.into(),
             element: element.into(),
-            image: image.clone(),
+            image: Some(image.clone()),
         }
     }
 
@@ -970,6 +997,37 @@ mod tests {
         assert_eq!(chosen["face"], b);
         assert!(!bindings.owns("face", "a", "display"));
         assert!(bindings.owns("face", "0", "new-display"));
+    }
+
+    #[test]
+    fn a_valid_owner_waits_for_its_recreated_image_without_transferring() {
+        let mut images = Assets::<Image>::default();
+        let previous = images.add(Image::default());
+        let replacement = images.add(Image::default());
+        let conflict = images.add(Image::default());
+        let mut bindings = FaceBindings::default();
+        bindings.resolve([mounted("face", "owner", "display", &previous)]);
+        let pending = MountedFaceTarget {
+            face: "face".into(),
+            instance: "owner".into(),
+            element: "display".into(),
+            image: None,
+        };
+        let targets =
+            bindings.resolve([mounted("face", "a-conflict", "display", &conflict), pending]);
+        assert!(targets.is_empty(), "no retired image or conflicting target");
+        assert!(bindings.owns("face", "owner", "display"));
+        assert!(!bindings.owns("face", "a-conflict", "display"));
+        let targets = bindings.resolve([
+            mounted("face", "a-conflict", "display", &conflict),
+            mounted("face", "owner", "display", &replacement),
+        ]);
+        assert_eq!(targets["face"], replacement);
+        let targets = bindings.resolve([mounted("face", "a-conflict", "display", &conflict)]);
+        assert_eq!(
+            targets["face"], conflict,
+            "actual owner removal permits reassignment"
+        );
     }
 
     #[test]
