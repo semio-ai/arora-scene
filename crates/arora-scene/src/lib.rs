@@ -251,6 +251,7 @@ impl Plugin for ScenePlugin {
 /// Takes a host's robot requests and the framings it asks for.
 fn robot_requests(app: &mut App) {
     app.init_resource::<robots::RobotRequests>()
+        .init_resource::<mounts::Mounts>()
         .init_resource::<ghosts::GhostedInstances>()
         .init_resource::<FrameOnly>()
         .init_resource::<robots::RobotOutcomes>()
