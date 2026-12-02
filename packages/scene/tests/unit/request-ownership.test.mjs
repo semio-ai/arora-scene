@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LoadError, start, wasLoadRetired } from "../../src/load.ts";
+import { LoadError, start, wasLoadRetired, wasLoadRefused } from "../../src/load.ts";
 import { RobotRequests } from "../../src/robot-requests.ts";
 
 const bytes = new Uint8Array([1, 2, 3]);
@@ -27,7 +27,8 @@ async function scene(t, loadError) {
     mount: () => emit({ type: "sceneReady", backend: "webgl2", adapter: "test", software: false, detail: "full" }),
     load: (id, glb, options) => {
       calls.push(["load", id, JSON.parse(options).key]);
-      if (loadError) throw loadError;
+      if (typeof loadError === "function") loadError(id, glb, JSON.parse(options));
+      else if (loadError) throw loadError;
     },
     unload: id => calls.push(["unload", id]),
     load_face: id => calls.push(["loadFace", id]),
@@ -36,10 +37,18 @@ async function scene(t, loadError) {
   const canvas = { id: "semio-scene", addEventListener() {} };
   const handle = await start(canvas, { backend: "webgl2" }, () => canvas, async () => wasm);
   handle.onEvent(event => events.push(event));
-  const requests = new RobotRequests(wasLoadRetired);
+  const loads = [];
+  const load = handle.load.bind(handle);
+  handle.load = (...args) => {
+    const pending = load(...args);
+    loads.push({ id: args[0], glb: args[1], key: args[2]?.key, pending });
+    return pending;
+  };
+  const requests = new RobotRequests(wasLoadRetired, wasLoadRefused);
   let owns = true;
-  const sync = robots => requests.sync(handle, robots, () => owns, error => errors.push(error));
-  return { handle, requests, sync, errors, events, calls, emit: event => emit(event),
+  const sync = robots => requests.sync(handle, robots, () => owns,
+    error => errors.push(error), event => events.push(event));
+  return { handle, requests, sync, errors, events, calls, loads, emit: event => emit(event),
     setOwner(value) { owns = value; } };
 }
 
@@ -213,4 +222,149 @@ test("an unrecognised current failure reason is not treated as intentional retir
   await pending; await flush();
   assert.equal(s.errors.length, 1);
   assert.equal(s.errors[0].message, "unknown failure");
+});
+
+
+// Structurally complete GLBs with an application-extension material field.
+// The renderer boundary models its immediate typed-reader refusal; no GPU runs.
+function modelGlb(material) {
+  const text = JSON.stringify({
+    asset: { version: "2.0" }, extensionsUsed: ["RobotData"], scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name: "root", extensions: { RobotData: {
+      id: "root", name: "Root", root: true, material, features: {},
+    } } }],
+  });
+  const json = new TextEncoder().encode(text.padEnd(Math.ceil(text.length / 4) * 4, " "));
+  const bytes = new Uint8Array(20 + json.length);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, 0x46546c67, true);
+  view.setUint32(4, 2, true);
+  view.setUint32(8, bytes.length, true);
+  view.setUint32(12, json.length, true);
+  view.setUint32(16, 0x4e4f534a, true);
+  bytes.set(json, 20);
+  return bytes;
+}
+
+test("an early malformed GLB refusal reports its exact key/issues and a valid peer can settle", async t => {
+  const bad = modelGlb(17), good = modelGlb("basic"), issues = [];
+  const refusal = Object.assign(new Error("invalid material: expected a string"), { issues });
+  const s = await scene(t, (id, glb) => {
+    if (id === "bad") {
+      assert.equal(glb, bad);
+      assert.equal(JSON.parse(new TextDecoder().decode(glb.subarray(20))).nodes[0].extensions.RobotData.material, 17);
+      throw refusal;
+    }
+    assert.equal(glb, good);
+  });
+  s.sync({ bad: { key: "bad-model", glb: bad }, peer: { key: "peer-model", glb: good } });
+  const error = await s.loads[0].pending.catch(error => error);
+  s.emit(loaded("peer", "peer-model"));
+  await s.loads[1].pending; await flush();
+  const failures = s.events.filter(event => event.type === "loadFailed");
+  assert.equal(failures.length, 1);
+  assert.deepEqual({ ...failures[0], issues: null }, {
+    type: "loadFailed", instance: "bad", key: "bad-model", reason: "failed",
+    error: error.message, issues: null,
+  });
+  assert.ok(error instanceof LoadError);
+  assert.equal(failures[0].issues, issues);
+  assert.equal(error.issues, issues);
+  assert.deepEqual(s.errors, [error], "the original public rejection object reaches onError");
+  assert.equal(s.handle.loading.size, 0);
+  assert.equal(s.handle.robots.get("peer").key, "peer-model");
+  assert.deepEqual(s.events.filter(event => ["loaded", "loadFailed"].includes(event.type))
+    .map(event => [event.instance, event.key, event.type]).sort(), [
+      ["bad", "bad-model", "loadFailed"], ["peer", "peer-model", "loaded"],
+    ]);
+});
+
+test("an early replacement refusal never consumes the older admitted FIFO request", async t => {
+  const bad = modelGlb(17);
+  const s = await scene(t, (_id, glb) => { if (glb === bad) throw new Error("decode refused"); });
+  s.sync({ model: robot("admitted") });
+  const older = s.loads[0].pending;
+  let outcome = "pending";
+  const observed = older.then(() => { outcome = "loaded"; }, () => { outcome = "failed"; });
+  s.sync({ model: { key: "refused", glb: bad } });
+  await s.loads[1].pending.catch(() => {}); await flush();
+  assert.equal(outcome, "pending");
+  assert.equal(s.events.filter(event => event.type === "loadFailed").length, 1);
+  assert.equal(s.events.at(-1).key, "refused");
+  s.emit(loaded("model", "admitted")); await observed;
+  assert.equal(outcome, "loaded");
+  assert.equal(s.handle.robots.get("model").key, "admitted");
+});
+
+test("retiring an early-refused owner emits neither stale callback nor synthetic event", async t => {
+  const s = await scene(t, new Error("decode refused"));
+  s.sync({ model: robot("a") });
+  s.requests.retire();
+  await s.loads[0].pending.catch(() => {}); await flush();
+  assert.deepEqual(s.errors, []);
+  assert.equal(s.events.filter(event => event.type === "loadFailed").length, 0);
+});
+
+test("a successful new request suppresses an older early-refusal event", async t => {
+  const bad = modelGlb(17);
+  const s = await scene(t, (_id, glb) => { if (glb === bad) throw new Error("decode refused"); });
+  s.sync({ model: { key: "a", glb: bad } });
+  s.sync({ model: robot("b") });
+  await s.loads[0].pending.catch(() => {}); await flush();
+  assert.deepEqual(s.errors, []);
+  assert.equal(s.events.filter(event => event.type === "loadFailed").length, 0);
+  s.emit(loaded("model", "b")); await s.loads[1].pending;
+});
+
+test("a canvas-lost early-refused owner emits no synthetic event or stale error", async t => {
+  const s = await scene(t, new Error("decode refused"));
+  s.sync({ model: robot("a") });
+  s.setOwner(false);
+  await s.loads[0].pending.catch(() => {}); await flush();
+  assert.deepEqual(s.errors, []);
+  assert.equal(s.events.filter(event => event.type === "loadFailed").length, 0);
+});
+
+test("same-key rerender routes early refusal to the current event and error callbacks", async t => {
+  const s = await scene(t, new Error("decode refused"));
+  const oldEvents = [], newEvents = [], oldErrors = [], newErrors = [];
+  const wanted = { model: robot("a") };
+  s.requests.sync(s.handle, wanted, () => true, error => oldErrors.push(error), event => oldEvents.push(event));
+  s.requests.sync(s.handle, wanted, () => true, error => newErrors.push(error), event => newEvents.push(event));
+  const error = await s.loads[0].pending.catch(error => error); await flush();
+  assert.deepEqual(oldEvents, []); assert.deepEqual(oldErrors, []);
+  assert.equal(newEvents.length, 1); assert.deepEqual(newErrors, [error]);
+  assert.equal(newEvents[0].instance, "model"); assert.equal(newEvents[0].key, "a");
+  assert.equal(s.calls.filter(call => call[0] === "load").length, 1);
+});
+
+test("queued native failure still emits its original event exactly once", async t => {
+  const s = await scene(t);
+  s.sync({ model: robot("a") });
+  const native = failed("model", "a", "failed", "queued failure");
+  s.emit(native);
+  const error = await s.loads[0].pending.catch(error => error); await flush();
+  assert.deepEqual(s.events.filter(event => event.type === "loadFailed"), [native]);
+  assert.equal(s.events.filter(event => event.type === "loadFailed")[0], native);
+  assert.deepEqual(s.errors, [error]);
+});
+
+
+test("a throwing early-refusal observer is logged and preserves the original model error", async t => {
+  const issues = [];
+  const refusal = Object.assign(new Error("decode refused"), { issues });
+  const observerError = new Error("observer failed");
+  const logged = [], reported = [], received = [];
+  t.mock.method(console, "error", error => logged.push(error));
+  const s = await scene(t, refusal);
+  s.requests.sync(s.handle, { model: robot("a") }, () => true,
+    error => reported.push(error), event => { received.push(event); throw observerError; });
+  const error = await s.loads[0].pending.catch(error => error); await flush();
+  assert.deepEqual(logged, [observerError]);
+  assert.deepEqual(reported, [error]);
+  assert.ok(error instanceof LoadError);
+  assert.equal(error.issues, issues);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].issues, issues);
 });

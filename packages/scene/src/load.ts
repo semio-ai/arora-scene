@@ -365,6 +365,18 @@ interface Pending {
 }
 
 const loadRequests = new WeakMap<Promise<void>, Pending>();
+const refusedLoads = new WeakSet<Promise<void>>();
+
+function refuseLoad(error: unknown): Promise<void> {
+  const request = Promise.reject<void>(error);
+  refusedLoads.add(request);
+  return request;
+}
+
+/** @internal A robot load refused before it entered the renderer's queue. */
+export function wasLoadRefused(request: Promise<void>): boolean {
+  return refusedLoads.has(request);
+}
 
 /** @internal Whether a robot load ended by a later request, not a model error. */
 export function wasLoadRetired(request: Promise<void>): boolean {
@@ -762,7 +774,7 @@ export async function start(
       }
     },
     load(id, glb, { key, pose, repair } = {}) {
-      if (faceIds.has(id)) return Promise.reject(new Error(`${id} already names a face`));
+      if (faceIds.has(id)) return refuseLoad(new Error(`${id} already names a face`));
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -779,7 +791,7 @@ export async function start(
       } catch (error) {
         // Refused at once: what the GLB had comes with the refusal.
         const issues = (error as { issues?: Issue[] } | null)?.issues;
-        return Promise.reject(
+        return refuseLoad(
           Array.isArray(issues)
             ? new LoadError(String((error as Error).message), issues)
             : error,
