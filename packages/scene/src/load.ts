@@ -23,6 +23,10 @@ interface Module {
   load: (instance: string, glb: Uint8Array, options: string) => void;
   annotate: (command: string) => void;
   unload: (instance: string) => void;
+  // Render-only face calls and confirmed reads.
+  load_face: (face: string, glb: Uint8Array) => void;
+  unload_face: (face: string) => void;
+  face_value: (face: string, target: string, feature: string) => FeatureValue | undefined;
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
   set_ghost: (instance: string, options: string) => void;
@@ -209,6 +213,12 @@ export interface SceneHandle {
    * still loading into it, whose promise rejects.
    */
   unload(instance: string): void;
+  /** Loads a render-only face into the shared face/instance namespace. */
+  loadFace(face: string, glb: Uint8Array): Promise<void>;
+  /** Releases the face and rejects any of its unfinished loads. */
+  unloadFace(face: string): void;
+  /** What the layer actually received; never queues a request. */
+  faceValue(face: string, target: string, feature?: string): FeatureValue | undefined;
   /** Moves the robot in `instance`: Z up, in metres. */
   setPose(instance: string, pose: Pose): void;
   /**
@@ -253,9 +263,8 @@ export interface SceneHandle {
    *
    * Without one, `target` is an animatable's id as the robot's `RobotData`
    * declares it, which carries its own feature (a joint's value among them).
-   * A face has no such form: its animatables are its device's outputs, which
-   * the device writes. A robot's have no device behind them in the scene, so
-   * the page writes them here.
+   * A face loaded with loadFace accepts the same animatable form. The host
+   * writes both robot and face values here; no device or runtime runs them.
    *
    * A feature the element lacks, or a value of the wrong shape for it,
    * changes nothing. Drawn in the next frame; for a robot still loading, in
@@ -517,6 +526,14 @@ export async function start(
   const backend = probe.backend;
   const instances = new Map<string, Instance>();
   const robots = new Map<string, ShownRobot>();
+  const robotIds = new Set<string>();
+  const faceIds = new Set<string>();
+  const faces = new Map<string, { loaded: boolean; pending: Pending[] }>();
+  const face = (id: string) => {
+    let held = faces.get(id);
+    if (!held) { held = { loaded: false, pending: [] }; faces.set(id, held); }
+    return held;
+  };
   const instance = (id: string): Instance => {
     let held = instances.get(id);
     if (!held) {
@@ -536,6 +553,15 @@ export async function start(
     (handler?: (event: SceneEvent) => void) => (event: SceneEvent) => {
       if (event.type === "overlay")
         overControl = event.pointer !== null && !event.pointer.held;
+      if (event.type === "faceLoaded" || event.type === "faceLoadFailed") {
+        const held = face(event.face);
+        const settled = held.pending.shift();
+        if (!settled?.unloaded) {
+          if (event.type === "faceLoaded") { held.loaded = true; settled?.resolve(); }
+          else settled?.reject(new Error(event.error));
+        }
+        if (!held.loaded && !held.pending.some(waiting => !waiting.unloaded)) faceIds.delete(event.face);
+      }
       if (event.type === "loaded" || event.type === "loadFailed") {
         const held = instance(event.instance);
         const settled = held.pending.shift();
@@ -562,6 +588,7 @@ export async function start(
         // loading — said before the handler hears of it, as the robot is.
         if (!held.pending.some((waiting) => !waiting.unloaded))
           held.loading = undefined;
+        if (!held.robot && !held.pending.some(waiting => !waiting.unloaded)) robotIds.delete(event.instance);
       }
       handler?.(event);
     };
@@ -684,7 +711,27 @@ export async function start(
     setActiveArea(area) {
       wasm.set_active_area(Float32Array.from(area ?? []));
     },
+    loadFace(id, glb) {
+      if (robotIds.has(id)) return Promise.reject(new Error(`${id} already names a robot instance`));
+      try { wasm.load_face(id, glb); } catch (error) { return Promise.reject(error); }
+      faceIds.add(id);
+      return new Promise<void>((resolve, reject) => face(id).pending.push({ resolve, reject }));
+    },
+    unloadFace(id) {
+      wasm.unload_face(id);
+      faceIds.delete(id);
+      const held = faces.get(id);
+      if (!held) return;
+      held.loaded = false;
+      for (const waiting of held.pending) {
+        if (waiting.unloaded) continue;
+        waiting.reject(new Error("its face was unloaded"));
+        waiting.unloaded = true;
+      }
+    },
+    faceValue(id, target, feature) { return wasm.face_value(id, target, feature ?? ""); },
     unload(id) {
+      robotIds.delete(id);
       robots.delete(id);
       wasm.unload(id);
       const held = instances.get(id);
@@ -701,6 +748,7 @@ export async function start(
       }
     },
     load(id, glb, { key, pose, repair } = {}) {
+      if (faceIds.has(id)) return Promise.reject(new Error(`${id} already names a face`));
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -723,6 +771,7 @@ export async function start(
             : error,
         );
       }
+      robotIds.add(id);
       const settled = new Promise<void>((resolve, reject) =>
         held.pending.push({ key, resolve, reject }),
       );

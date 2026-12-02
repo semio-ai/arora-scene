@@ -58,6 +58,8 @@ use wasm_bindgen::prelude::*;
 #[cfg(feature = "bench")]
 mod bench;
 
+mod faces;
+
 /// The asset source robots are served from.
 const SOURCE: &str = "memory";
 
@@ -115,6 +117,8 @@ enum Request {
     Inertia(bool),
     // Screen image calls.
     ScreenImage(arora_scene::screens::ScreenImageRequest),
+    // Render-only face calls share the ordered host request queue.
+    Face(faces::FaceRequest),
 }
 
 /// What the floor shows of whatever has sunk below it, as JSON from the page.
@@ -209,6 +213,49 @@ pub fn unload(instance: String) {
         .unwrap()
         .push(Request::Robot(Box::new(RobotRequest::Unload(instance))));
     wake();
+}
+
+// Render-only face calls.
+/// Loads a face's RobotData without a device or runtime. Its result arrives
+/// as faceLoaded or faceLoadFailed, independently of GPU drawing readiness.
+#[wasm_bindgen]
+pub fn load_face(face: String, glb: Vec<u8>) -> Result<(), JsValue> {
+    if ROBOTS.lock().unwrap().is_none() {
+        return Err(error("the scene is not mounted yet"));
+    }
+    faces::validate(&glb).map_err(error)?;
+    REQUESTS
+        .lock()
+        .unwrap()
+        .push(Request::Face(faces::FaceRequest::Load { face, glb }));
+    wake();
+    Ok(())
+}
+
+/// Unloads only face content under this id; another kind keeps its namespace.
+#[wasm_bindgen]
+pub fn unload_face(face: String) {
+    REQUESTS
+        .lock()
+        .unwrap()
+        .push(Request::Face(faces::FaceRequest::Unload(face)));
+    wake();
+}
+
+/// Reads what the face layer actually received, without queueing a request.
+#[wasm_bindgen]
+pub fn face_value(face: &str, target: &str, feature: &str) -> JsValue {
+    match faces::value(face, target, (!feature.is_empty()).then_some(feature)) {
+        Some(Decoded::Scalar(value)) => JsValue::from_f64(value as f64),
+        Some(Decoded::Triple(values)) => {
+            let array = js_sys::Array::new();
+            for value in values {
+                array.push(&JsValue::from_f64(value as f64));
+            }
+            array.into()
+        }
+        None => JsValue::UNDEFINED,
+    }
 }
 
 // Screen image calls.
@@ -453,10 +500,16 @@ fn take_requests(
     mut drags: ResMut<GizmoDrags>,
     mut modifiers: ResMut<Modifiers>,
     mut screen_images: ResMut<arora_scene::screens::ScreenImages>,
+    roots: Query<&arora_scene::robots::RobotAsset>,
+    faces: Res<faces::Faces>,
+    mut face_requests: ResMut<faces::FaceRequests>,
+    mut refused: ResMut<faces::RefusedRobotLoads>,
     cameras: Query<Entity, With<arora_scene::OrbitCamera>>,
     mut bindings: Query<&mut CameraBindings, With<arora_scene::OrbitCamera>>,
     mut commands: Commands,
 ) {
+    let mut namespace =
+        faces::Namespace::for_frame(roots.iter().map(|asset| asset.instance.as_str()), &faces);
     for request in std::mem::take(&mut *REQUESTS.lock().unwrap()) {
         match request {
             Request::Frame(instances) => requests.frame = Some(instances),
@@ -475,16 +528,45 @@ fn take_requests(
                     };
                 }
             }
-            Request::Robot(request) => {
-                if let RobotRequest::Unload(instance) = request.as_ref() {
-                    screen_images
-                        .requests
-                        .push(arora_scene::screens::ScreenImageRequest::Forget(
-                            instance.clone(),
-                        ));
+            Request::Robot(request) => match *request {
+                RobotRequest::Load(load) => {
+                    if let Err(error) =
+                        namespace.claim(&load.asset.instance, faces::ContentKind::Robot)
+                    {
+                        refused.0.push((load, error));
+                    } else {
+                        requests.robots.push(RobotRequest::Load(load));
+                    }
                 }
-                requests.robots.push(*request);
-            }
+                RobotRequest::Unload(instance) => {
+                    if namespace.kind(&instance) != Some(faces::ContentKind::Face) {
+                        namespace.release(&instance, faces::ContentKind::Robot);
+                        screen_images.requests.push(
+                            arora_scene::screens::ScreenImageRequest::Forget(instance.clone()),
+                        );
+                        requests.robots.push(RobotRequest::Unload(instance));
+                    }
+                }
+                other => requests.robots.push(other),
+            },
+            Request::Face(request) => match request {
+                faces::FaceRequest::Load { face, glb } => {
+                    if let Err(error) = namespace.claim(&face, faces::ContentKind::Face) {
+                        face_requests
+                            .0
+                            .push(faces::FaceRequest::Rejected { face, error });
+                    } else {
+                        face_requests.0.push(faces::FaceRequest::Load { face, glb });
+                    }
+                }
+                faces::FaceRequest::Unload(face) => {
+                    if namespace.kind(&face) != Some(faces::ContentKind::Robot) {
+                        namespace.release(&face, faces::ContentKind::Face);
+                        face_requests.0.push(faces::FaceRequest::Unload(face));
+                    }
+                }
+                rejected => face_requests.0.push(rejected),
+            },
             Request::ScreenImage(request) => screen_images.requests.push(request),
             Request::CancelDrag => drags.cancel_drag(),
             Request::Modifiers(held) => {
@@ -647,6 +729,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
             })
         }),
     );
+    app.add_plugins(faces::FacesPlugin);
     app.add_plugins(
         DefaultPlugins
             .build()
@@ -695,7 +778,8 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         Update,
         take_pushed
             .in_set(arora_visuals::instance::InstanceSystems::Intake)
-            .before(ApplyValues),
+            .before(ApplyValues)
+            .before(vizij_face_layer::FaceLayerSystems),
     )
     // Before Update, where the scene carries control commands out, and after
     // the robot requests, so an unload drops only commands that were waiting
@@ -714,11 +798,14 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         (
             keep_poses,
             keep_screen_states,
+            emit_face_events,
             emit_events,
             emit_pointer_events,
         )
             .chain(),
     );
+
+    faces::install_screen_adapter(&mut app);
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -809,8 +896,23 @@ fn keep_waker(proxy: Res<EventLoopProxyWrapper>) {
 static PUSHED: Mutex<Vec<ValueWrite>> = Mutex::new(Vec::new());
 
 /// Hands the page's writes to the scene's one place for applied values.
-fn take_pushed(mut writes: ResMut<ValueWrites>) {
-    writes.0.append(&mut PUSHED.lock().unwrap());
+fn take_pushed(
+    mut writes: ResMut<ValueWrites>,
+    faces: Res<faces::Faces>,
+    mut commands: MessageWriter<vizij_face_layer::FaceCommand>,
+) {
+    for write in std::mem::take(&mut *PUSHED.lock().unwrap()) {
+        if let Some(face) = write.instance.as_deref().filter(|id| faces.reserved(id)) {
+            commands.write(vizij_face_layer::FaceCommand::SetValue {
+                face: face.to_owned(),
+                target: write.target,
+                feature: write.feature,
+                value: write.value,
+            });
+        } else {
+            writes.0.push(write);
+        }
+    }
 }
 
 /// Writes one value, one number or three, to `target` on the robot in the
@@ -875,6 +977,15 @@ enum SceneEvent<'a> {
         software: bool,
         detail: &'static str,
     },
+    /// A face has indexed its RobotData, independently of GPU drawing.
+    FaceLoaded {
+        face: &'a str,
+        animatables: Vec<AnimatableInfo<'a>>,
+    },
+    FaceLoadFailed {
+        face: &'a str,
+        error: &'a str,
+    },
     /// What the page needs to draw labels and tooltips over the scene this
     /// frame: element and gizmo boxes on screen, and the gizmo the pointer
     /// has.
@@ -916,7 +1027,10 @@ enum SceneEvent<'a> {
     /// mesh of it in the camera's view with its pipeline compiled (or failed
     /// for good, which the renderer logs), and the frame done; or, `drawn`
     /// false, the scene gave up waiting to see that.
-    Ready { instance: &'a str, drawn: bool },
+    Ready {
+        instance: &'a str,
+        drawn: bool,
+    },
     /// A load that did not finish, and why: the GLB failed, a later load into
     /// the same instance replaced it, or the instance was unloaded. Whatever
     /// the instance showed before still shows.
@@ -935,6 +1049,12 @@ enum SceneEvent<'a> {
     /// A press with a button other than the primary on a control, which the
     /// page acts on as it likes.
     ControlPress(&'a ControlPress),
+}
+
+#[derive(Serialize)]
+struct AnimatableInfo<'a> {
+    id: &'a str,
+    name: &'a str,
 }
 
 /// A defect a load found in its GLB, as the page sees it: the repair that
@@ -1077,14 +1197,30 @@ thread_local! {
 fn keep_screen_states(
     screens: Res<arora_scene::screens::Screens>,
     images: Res<arora_scene::screens::ScreenImages>,
+    mounts: Res<arora_scene::mounts::Mounts>,
+    bindings: Res<faces::FaceBindings>,
 ) {
     let states = screens
         .0
         .keys()
         .filter_map(|(instance, element)| {
-            images
-                .state(&screens, instance, element)
-                .map(|state| ((instance.clone(), element.clone()), state))
+            images.state(&screens, instance, element).map(|mut state| {
+                if images.supplied(instance, element).is_none() {
+                    if let Some(face) = mounts
+                        .face(instance, element)
+                        .filter(|face| bindings.owns(face, instance, element))
+                    {
+                        if faces::on_target(
+                            face,
+                            &screens.0[&(instance.clone(), element.clone())].target,
+                        ) {
+                            state.source = arora_scene::screens::ScreenSource::Face;
+                            state.face = Some(face.to_owned());
+                        }
+                    }
+                }
+                ((instance.clone(), element.clone()), state)
+            })
         })
         .collect();
     SCREEN_STATES.with(|kept| *kept.borrow_mut() = states);
@@ -1266,7 +1402,24 @@ fn emit_scene_ready(
 
 /// Sends the frame's overlay when it changed and the scene's load and
 /// control events.
-#[allow(clippy::too_many_arguments)]
+fn emit_face_events(mut outcomes: ResMut<faces::FaceOutcomes>) {
+    for outcome in std::mem::take(&mut outcomes.0) {
+        match outcome {
+            faces::FaceOutcome::Loaded { face, animatables } => send(&SceneEvent::FaceLoaded {
+                face: &face,
+                animatables: animatables
+                    .iter()
+                    .map(|(id, name)| AnimatableInfo { id, name })
+                    .collect(),
+            }),
+            faces::FaceOutcome::Failed { face, error } => send(&SceneEvent::FaceLoadFailed {
+                face: &face,
+                error: &error,
+            }),
+        }
+    }
+}
+
 fn emit_events(
     overlay: Res<Overlay>,
     index: Res<InstanceIndex>,
@@ -1637,6 +1790,263 @@ mod tests {
 
     // The page queues belong to the module, so tests driving them take turns.
     static PAGE: Mutex<()> = Mutex::new(());
+    /// The actual scene and face plugins, with GPU/window creation disabled.
+    /// Browser evidence separately proves the render path.
+    fn combined_app() -> App {
+        REQUESTS.lock().unwrap().clear();
+        PUSHED.lock().unwrap().clear();
+        SENT.lock().unwrap().clear();
+        let source = Dir::default();
+        *ROBOTS.lock().unwrap() = Some(Served {
+            dir: source.clone(),
+            ..default()
+        });
+        let mut app = App::new();
+        app.register_asset_source(
+            SOURCE,
+            AssetSourceBuilder::new(move || {
+                Box::new(MemoryAssetReader {
+                    root: source.clone(),
+                })
+            }),
+        );
+        app.add_plugins(faces::FacesPlugin)
+            .add_plugins(AssetPlugin {
+                meta_check: AssetMetaCheck::Never,
+                ..default()
+            })
+            .init_asset::<bevy::shader::Shader>()
+            .init_asset_loader::<bevy::shader::ShaderLoader>()
+            .add_plugins(
+                DefaultPlugins
+                    .build()
+                    .disable::<AssetPlugin>()
+                    .disable::<bevy::winit::WinitPlugin>()
+                    .disable::<bevy::render::RenderPlugin>()
+                    .disable::<bevy::log::LogPlugin>(),
+            )
+            .insert_resource(bevy::image::CompressedImageFormatSupport(
+                bevy::image::CompressedImageFormats::NONE,
+            ))
+            .add_plugins(ScenePlugin)
+            .insert_resource(SceneOptions {
+                shadows: false,
+                environment: arora_scene::stage::Environment::Plain,
+                ..default()
+            })
+            .add_systems(First, take_requests)
+            .add_systems(
+                Update,
+                take_pushed
+                    .in_set(arora_visuals::instance::InstanceSystems::Intake)
+                    .before(ApplyValues)
+                    .before(vizij_face_layer::FaceLayerSystems),
+            )
+            .add_systems(
+                Last,
+                (
+                    keep_poses,
+                    keep_screen_states,
+                    emit_face_events,
+                    emit_events,
+                )
+                    .chain(),
+            );
+        faces::install_screen_adapter(&mut app);
+        // Wasm's scene schedules run on the page thread; native receipt
+        // tests use that same model for the thread-local direct readers.
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn screen_glb() -> Vec<u8> {
+        let mut json = serde_json::to_vec(&serde_json::json!({
+            "asset":{"version":"2.0"},"extensionsUsed":["RobotData"],"scene":0,
+            "scenes":[{"nodes":[0]}],"nodes":[
+                {"name":"Host","children":[1,2],"extensions":{"RobotData":{"id":"root","name":"Host","type":"group"}}},
+                {"name":"Display","extensions":{"RobotData":{"id":"display","name":"Display","type":"screen","width":1.0,"height":0.5,"resolution":120}}},
+                {"translation":[1.2,0.0,0.0],"extensions":{"RobotData":{"id":"other","name":"Other","type":"screen","width":1.0,"height":0.5,"resolution":120}}}
+            ]
+        })).unwrap();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((20 + json.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend(json);
+        glb
+    }
+
+    fn until(app: &mut App, ready: impl Fn(&World) -> bool) {
+        for _ in 0..1000 {
+            app.update();
+            if ready(app.world()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("combined scene did not reach its expected state");
+    }
+
+    #[test]
+    fn combined_faces_draw_into_current_screens_and_image_precedence_is_confirmed() {
+        let _turn = PAGE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut app = combined_app();
+        load("host".into(), screen_glb(), String::new()).unwrap();
+        set_mounts(
+            "host".into(),
+            r#"[{"element":"display","face":"left"},{"element":"other","face":"right"}]"#.into(),
+        )
+        .unwrap();
+        load_face("left".into(), faces::tests::face_glb()).unwrap();
+        load_face("right".into(), faces::tests::face_glb()).unwrap();
+        PUSHED.lock().unwrap().push(ValueWrite {
+            instance: Some("left".into()),
+            target: "slide".into(),
+            feature: None,
+            value: Decoded::Scalar(0.3),
+            stamp: None,
+        });
+        until(&mut app, |_| {
+            SCREEN_STATES.with(|s| {
+                s.borrow()
+                    .get(&("host".into(), "display".into()))
+                    .is_some_and(|state| state.face.as_deref() == Some("left"))
+            })
+        });
+        let root = app
+            .world()
+            .resource::<InstanceIndex>()
+            .current("left")
+            .unwrap();
+        let node = app
+            .world()
+            .get::<EntityInstance>(root)
+            .unwrap()
+            .bindings
+            .elements["shape"]
+            .node;
+        assert_eq!(
+            app.world().get::<Transform>(node).unwrap().translation.x,
+            0.3
+        );
+        assert_eq!(
+            faces::value("left", "slide", None),
+            Some(Decoded::Scalar(0.3))
+        );
+        assert_eq!(faces::value("right", "slide", None), None);
+        let old = app.world().resource::<arora_scene::screens::Screens>().0
+            [&("host".into(), "display".into())]
+            .target
+            .clone();
+        set_screen_image("host".into(), "display".into(), 1, 1, vec![255, 0, 0, 255]).unwrap();
+        app.update();
+        SCREEN_STATES.with(|s| {
+            assert_eq!(
+                s.borrow()[&("host".into(), "display".into())].source,
+                arora_scene::screens::ScreenSource::Image
+            )
+        });
+        assert!(
+            faces::on_target("left", &old),
+            "image hides rather than steals target ownership"
+        );
+        clear_screen_image("host".into(), "display".into());
+        app.update();
+        SCREEN_STATES.with(|s| {
+            assert_eq!(
+                s.borrow()[&("host".into(), "display".into())]
+                    .face
+                    .as_deref(),
+                Some("left")
+            )
+        });
+        load(
+            "host".into(),
+            screen_glb(),
+            r#"{"key":"replacement"}"#.into(),
+        )
+        .unwrap();
+        until(&mut app, |w| {
+            w.resource::<arora_scene::screens::Screens>()
+                .0
+                .get(&("host".into(), "display".into()))
+                .is_some_and(|surface| {
+                    surface.target != old && faces::on_target("left", &surface.target)
+                })
+        });
+        unload_face("left".into());
+        app.update();
+        assert_eq!(faces::value("left", "slide", None), None);
+        SCREEN_STATES.with(|s| {
+            let s = s.borrow();
+            assert_eq!(
+                s[&("host".into(), "display".into())].source,
+                arora_scene::screens::ScreenSource::None
+            );
+            assert_eq!(
+                s[&("host".into(), "other".into())].face.as_deref(),
+                Some("right")
+            );
+        });
+        unload("host".into());
+        app.update();
+        assert!(app
+            .world()
+            .resource::<arora_scene::screens::Screens>()
+            .0
+            .is_empty());
+        assert!(SCREEN_STATES.with(|s| s.borrow().is_empty()));
+    }
+
+    #[test]
+    fn combined_namespace_includes_pending_loads_and_unload_reuse_in_both_orders() {
+        let _turn = PAGE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut app = combined_app();
+        load_face("shared".into(), faces::tests::face_glb()).unwrap();
+        load("shared".into(), screen_glb(), String::new()).unwrap();
+        until(&mut app, |_| {
+            SENT.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == "loadFailed" && e["instance"] == "shared")
+        });
+        assert!(app.world().resource::<faces::Faces>().reserved("shared"));
+        unload_face("shared".into());
+        load("shared".into(), screen_glb(), String::new()).unwrap();
+        until(&mut app, |w| {
+            w.resource::<InstanceIndex>()
+                .current("shared")
+                .is_some_and(|root| w.get::<arora_scene::robots::RobotAsset>(root).is_some())
+        });
+        load_face("shared".into(), faces::tests::face_glb()).unwrap();
+        until(&mut app, |_| {
+            SENT.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == "faceLoadFailed" && e["face"] == "shared")
+        });
+        unload("shared".into());
+        load_face("shared".into(), faces::tests::face_glb()).unwrap();
+        until(&mut app, |w| {
+            w.resource::<InstanceIndex>()
+                .current("shared")
+                .is_some_and(|root| {
+                    w.get::<arora_scene::robots::RobotAsset>(root).is_none()
+                        && w.get::<EntityInstance>(root)
+                            .is_some_and(|i| i.bindings.indexed)
+                })
+        });
+        assert!(app.world().resource::<faces::Faces>().reserved("shared"));
+    }
+
     // Native test schedules can send from Bevy worker threads.
     pub(super) static SENT: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
 
@@ -1741,7 +2151,12 @@ mod tests {
                 ))
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<RobotRequests>()
+                .init_resource::<faces::Faces>()
+                .init_resource::<faces::FaceRequests>()
+                .init_resource::<faces::RefusedRobotLoads>()
                 .init_resource::<arora_scene::screens::ScreenImages>()
+                .init_resource::<arora_scene::mounts::Mounts>()
+                .init_resource::<faces::FaceBindings>()
                 .init_resource::<BelowFloor>()
                 .init_resource::<GizmoDrags>()
                 .init_resource::<Modifiers>()
@@ -2123,7 +2538,12 @@ mod tests {
                 .add_message::<RequestRedraw>()
                 .init_resource::<ButtonInput<MouseButton>>()
                 .init_resource::<RobotRequests>()
+                .init_resource::<faces::Faces>()
+                .init_resource::<faces::FaceRequests>()
+                .init_resource::<faces::RefusedRobotLoads>()
                 .init_resource::<arora_scene::screens::ScreenImages>()
+                .init_resource::<arora_scene::mounts::Mounts>()
+                .init_resource::<faces::FaceBindings>()
                 .init_resource::<BelowFloor>()
                 .insert_resource(arora_scene::stage::Stage {
                     theme: default(),

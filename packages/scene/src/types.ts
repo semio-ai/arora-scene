@@ -390,6 +390,9 @@ export interface ControlEvent {
 
 /** Something the scene reports, by its `type`. */
 export type SceneEvent =
+  /** The face has indexed its animatables; this does not claim GPU pixels. */
+  | { type: "faceLoaded"; face: string; animatables: { id: string; name: string }[] }
+  | { type: "faceLoadFailed"; face: string; error: string }
   /** The renderer has started, once per mount; replayed to a newly set handler. */
   | {
       type: "sceneReady";

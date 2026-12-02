@@ -137,6 +137,7 @@ impl ScreenImages {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScreenSource {
+    Face,
     Image,
     None,
 }

@@ -537,6 +537,40 @@ The quad is parented to the node rather than placed at the world position that
 node resolves to: a screen is bolted to a robot that moves, so parenting means
 every joint above it carries it for free.
 
+### Faces on screens
+
+The browser handle loads a render-only face from `RobotData` and the host
+writes its animatables or element features through the same value call:
+
+```ts
+await scene.load("model", modelBytes);
+scene.setMounts("model", [{ element: "display", face: "face@model" }]);
+await scene.loadFace("face@model", faceBytes);
+scene.setValue("face@model", "aperture", 0.5);
+scene.screenState("model", "display"); // { source: "face", face: "face@model" }
+scene.faceValue("face@model", "aperture"); // last value received by the layer
+```
+
+Mounts can precede either load and are set once until the parent is unloaded.
+A model swap keeps them and targets the replacement screen image. Face and
+model ids share a namespace, including pending loads. `loadFace` settles on
+`faceLoaded` or `faceLoadFailed`; indexing confirms the animatable list, not
+GPU pixels. `unloadFace` rejects unfinished loads and retires the old target.
+No device or behavior runtime is started by this path.
+
+One loaded face owns one logical screen. Give distinct screens distinct face
+ids, even when their GLB bytes are shared. A still-valid owner stays; otherwise
+the first lexical `(instance, element)` pair wins. Repeated pairs are harmless;
+a conflicting second pair warns and its screen reports no face. A supplied
+page image wins while set and hides the owned face without transferring it;
+clearing the image restores the drawn face. `screenState` and `faceValue` read
+confirmed scene state without queuing work. Unknown screens or values return
+`undefined`.
+
+Face cameras start with a black background, contain fit, unit zoom and ambient
+intensity pi/2. Their finite content layers are 2 through 30; scene layers 0/1 and
+all shared view aids/masks from 31 upward remain separate.
+
 ## A control is meshes, not gizmo lines
 
 Bevy offers immediate-mode gizmos for drawing lines and nothing for the
