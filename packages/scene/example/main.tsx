@@ -162,6 +162,7 @@ function Running({ robot: first }: { robot: Robot }) {
         `${event.backend}: ${event.adapter || "adapter not reported"}, ${event.detail}${event.software ? " (software)" : ""}`,
       );
     if (event.type === "overlay") return setOverlay(event);
+    if (event.type === "hover") return;
     if (event.type === "pick")
       return note(`pick ${event.instance} ${event.element ?? "(no element)"}`);
     if (event.type === "loaded") {
