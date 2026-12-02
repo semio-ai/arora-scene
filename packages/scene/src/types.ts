@@ -13,10 +13,11 @@ export interface SceneOptions {
   shadows?: boolean;
   theme?: "dark" | "light";
   /**
-   * `"sky"` shows a sky, with an aurora under the dark theme; `"plain"` (the
-   * default) is the ground colour all the way up.
+   * `"sky"` shows a sky, with an aurora under the dark theme; `"stillSky"`
+   * holds that aurora at time zero. `"plain"` (the default) is the ground
+   * colour all the way up.
    */
-  environment?: "plain" | "sky";
+  environment?: "plain" | "sky" | "stillSky";
   /**
    * The part of the canvas left visible beside the host's panels,
    * `[x, y, width, height]` in CSS pixels. The camera frames the robots in
