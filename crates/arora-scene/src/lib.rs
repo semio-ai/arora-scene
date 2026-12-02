@@ -192,12 +192,18 @@ impl Default for SceneOptions {
     }
 }
 
+type DetailCamera = (
+    Entity,
+    Option<&'static mut Msaa>,
+    Option<&'static mut OutlineView>,
+);
+
 /// Apply the fixed reduced level to every camera before render extraction.
 /// Full leaves each camera's original multisampling and outline untouched.
 fn apply_detail(
     mut commands: Commands,
     opts: Res<SceneOptions>,
-    mut cameras: Query<(Entity, Option<&mut Msaa>, Option<&mut OutlineView>), With<Camera>>,
+    mut cameras: Query<DetailCamera, With<Camera>>,
 ) {
     if opts.detail != Detail::Reduced {
         return;
@@ -271,7 +277,10 @@ impl Plugin for ScenePlugin {
         .init_resource::<Capture>()
         .add_systems(Startup, setup)
         // Also covers mask, auxiliary and face cameras created after startup.
-        .add_systems(PostUpdate, apply_detail)
+        .add_systems(
+            PostUpdate,
+            apply_detail.before(arora_visuals::active_area::FramingSystems),
+        )
         .add_plugins(robot_requests)
         // In the shared Index stage: before the control commands, so a robot
         // indexed this frame is there for both passes — one indexed between
