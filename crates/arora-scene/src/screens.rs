@@ -45,6 +45,7 @@ pub struct ScreenSurface {
     pub target: Handle<Image>,
     pub material: Handle<StandardMaterial>,
     mesh: Handle<Mesh>,
+    previous_mesh: Option<Entity>,
 }
 
 /// Surfaces keyed by the host's instance id and screen element id.
@@ -275,6 +276,22 @@ fn sync_screens(
             .0
             .remove(&key)
             .expect("the surface was listed above");
+        let element = key.1;
+        let old = surface.clone();
+        commands.queue(move |world: &mut World| {
+            let previous = old
+                .previous_mesh
+                .filter(|mesh| world.get_entity(*mesh).is_ok());
+            let Some(mut instance) = world.get_mut::<EntityInstance>(old.root) else {
+                return;
+            };
+            let Some(targets) = instance.bindings.elements.get_mut(&element) else {
+                return;
+            };
+            if targets.node == old.node && targets.mesh == Some(old.quad) {
+                targets.mesh = previous;
+            }
+        });
         if let Ok(mut quad) = commands.get_entity(surface.quad) {
             quad.despawn();
         }
@@ -310,6 +327,25 @@ fn sync_screens(
                 ChildOf(node),
             ))
             .id();
+        let previous_mesh = roots
+            .get(root)
+            .ok()
+            .and_then(|(_, instance, ..)| instance.bindings.elements.get(&key.1))
+            .and_then(|targets| targets.mesh);
+        let element = key.1.clone();
+        // Indexing precedes derived geometry. Picks and outlines must address
+        // the screen's actual quad, including screens with no imported mesh.
+        commands.queue(move |world: &mut World| {
+            let Some(mut instance) = world.get_mut::<EntityInstance>(root) else {
+                return;
+            };
+            let Some(targets) = instance.bindings.elements.get_mut(&element) else {
+                return;
+            };
+            if targets.node == node {
+                targets.mesh = Some(quad);
+            }
+        });
         screens.0.insert(
             key,
             ScreenSurface {
@@ -319,6 +355,7 @@ fn sync_screens(
                 target,
                 material,
                 mesh,
+                previous_mesh,
             },
         );
     }
@@ -427,7 +464,10 @@ fn apply_screen_images(
 
 #[cfg(test)]
 mod tests {
+    use arora_visuals::binding::ElementTargets;
     use arora_visuals::instance::InstancePlugin;
+    use arora_visuals::pick::ElementMeshes;
+    use bevy::ecs::system::SystemState;
     use bevy::world_serialization::WorldAsset;
     use serde_json::json;
 
@@ -558,6 +598,163 @@ mod tests {
             .unwrap();
         assert!(material.unlit);
         assert_eq!(material.base_color_texture.as_ref(), Some(&first.target));
+    }
+
+    fn screen_targets(app: &App, root: Entity, element: &str) -> ElementTargets {
+        app.world()
+            .get::<EntityInstance>(root)
+            .unwrap()
+            .bindings
+            .elements[element]
+    }
+
+    fn cast(app: &mut App, targets: &ElementTargets, ray: Ray3d) -> Option<f32> {
+        let mut state = SystemState::<ElementMeshes>::new(app.world_mut());
+        state
+            .get(app.world())
+            .expect("screen mesh queries are available")
+            .cast(targets, ray)
+    }
+
+    #[test]
+    fn generated_screens_are_pickable_and_selected_at_their_current_transform() {
+        let mut app = app();
+        app.add_plugins(bevy::transform::TransformPlugin);
+        let a = robot(&mut app, "a", 0.25);
+        let b = robot(&mut app, "b", 0.25);
+        app.world_mut()
+            .get_mut::<Transform>(b)
+            .unwrap()
+            .translation
+            .x = 4.0;
+        app.update();
+        let screen = surface(&app, "a", "named");
+        let a_targets = screen_targets(&app, a, "named");
+        let b_targets = screen_targets(&app, b, "named");
+        assert_eq!(a_targets.node, screen.node);
+        assert_eq!(a_targets.mesh, Some(screen.quad));
+        assert_eq!(b_targets.mesh, Some(surface(&app, "b", "named").quad));
+        assert_ne!(a_targets.mesh, b_targets.mesh);
+        let ray = Ray3d::new(Vec3::Z * 2.0, Dir3::NEG_Z);
+        assert!((cast(&mut app, &a_targets, ray).unwrap() - 2.0).abs() < 1e-5);
+        assert!(cast(&mut app, &b_targets, ray).is_none());
+        let mut state = SystemState::<Query<&ChildOf>>::new(app.world_mut());
+        let parents = state
+            .get(app.world())
+            .expect("parent queries are available");
+        let instance = app.world().get::<EntityInstance>(a).unwrap();
+        let covered = arora_visuals::select::covered(instance, "named", &parents);
+        assert_eq!(covered.len(), 1);
+        assert_eq!(covered[0].mesh, Some(screen.quad));
+
+        // The indexed mesh follows a moved, rotated, nonuniformly scaled node;
+        // a pick must use its current world transform, not the load-time box.
+        app.world_mut().entity_mut(screen.node).insert(Transform {
+            translation: Vec3::new(1.0, 0.5, 0.0),
+            rotation: Quat::from_rotation_y(0.7),
+            scale: Vec3::new(1.5, 0.75, 1.0),
+        });
+        app.update();
+        assert!(cast(&mut app, &a_targets, ray).is_none());
+        let transform = app.world().get::<GlobalTransform>(screen.quad).unwrap();
+        let centre = transform.translation();
+        let normal = Dir3::new(transform.affine().transform_vector3(Vec3::Z)).unwrap();
+        let moved = Ray3d::new(centre + normal * 2.0, -normal);
+        assert!((cast(&mut app, &a_targets, moved).unwrap() - 2.0).abs() < 1e-5);
+        assert!(cast(&mut app, &b_targets, moved).is_none());
+    }
+
+    #[test]
+    fn swapping_and_unloading_retire_only_the_instances_screen_pick_targets() {
+        let mut app = app();
+        app.add_plugins(bevy::transform::TransformPlugin);
+        let root = robot(&mut app, "a", 0.25);
+        let other = robot(&mut app, "b", 0.25);
+        app.world_mut()
+            .get_mut::<Transform>(other)
+            .unwrap()
+            .translation
+            .x = 4.0;
+        app.update();
+        let retired = screen_targets(&app, root, "named");
+        let unaffected = screen_targets(&app, other, "named").mesh;
+        let ray = Ray3d::new(Vec3::Z * 2.0, Dir3::NEG_Z);
+        assert!(cast(&mut app, &retired, ray).is_some());
+        app.world_mut().entity_mut(root).despawn();
+        let replacement = robot(&mut app, "a", 0.5);
+        app.update();
+        assert!(cast(&mut app, &retired, ray).is_none());
+        let current = screen_targets(&app, replacement, "named");
+        assert_ne!(current.mesh, retired.mesh);
+        assert_eq!(current.mesh, Some(surface(&app, "a", "named").quad));
+        assert!(cast(&mut app, &current, ray).is_some());
+        assert_eq!(screen_targets(&app, other, "named").mesh, unaffected);
+        app.world_mut().entity_mut(replacement).despawn();
+        app.update();
+        assert!(cast(&mut app, &current, ray).is_none());
+        assert_eq!(screen_targets(&app, other, "named").mesh, unaffected);
+    }
+
+    #[test]
+    fn retiring_a_surface_restores_its_authored_mesh_without_overwriting_a_new_join() {
+        let mut app = app();
+        let root = robot(&mut app, "a", 0.25);
+        let name = app
+            .world()
+            .get::<RobotAsset>(root)
+            .unwrap()
+            .meta
+            .elements
+            .iter()
+            .find(|element| element.id == "named")
+            .unwrap()
+            .node_name
+            .clone();
+        let mut nodes = app.world_mut().query::<(Entity, &Name)>();
+        let node = nodes
+            .iter(app.world())
+            .find(|(_, n)| n.as_str() == name)
+            .unwrap()
+            .0;
+        let mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::default());
+        let authored = app
+            .world_mut()
+            .spawn((Mesh3d(mesh), Transform::IDENTITY, ChildOf(node)))
+            .id();
+        app.update();
+        let old = surface(&app, "a", "named");
+        assert_eq!(old.previous_mesh, Some(authored));
+        assert_eq!(screen_targets(&app, root, "named").mesh, Some(old.quad));
+        app.world_mut().get_mut::<RobotAsset>(root).unwrap().screens = Vec::new().into();
+        app.update();
+        assert_eq!(screen_targets(&app, root, "named").mesh, Some(authored));
+        assert!(app.world().get_entity(old.quad).is_err());
+
+        // A replacement index belongs to its new join, even while the old
+        // surface is being retired in this frame.
+        let screens = RobotLoad::read("a".into(), None, "test.glb".into(), &glb(0.25))
+            .unwrap()
+            .asset
+            .screens;
+        app.world_mut().get_mut::<RobotAsset>(root).unwrap().screens = screens;
+        app.update();
+        let old = surface(&app, "a", "named");
+        let replacement = app.world_mut().spawn(Transform::IDENTITY).id();
+        app.world_mut()
+            .get_mut::<EntityInstance>(root)
+            .unwrap()
+            .bindings
+            .elements
+            .get_mut("named")
+            .unwrap()
+            .mesh = Some(replacement);
+        app.world_mut().get_mut::<RobotAsset>(root).unwrap().screens = Vec::new().into();
+        app.update();
+        assert!(app.world().get_entity(old.quad).is_err());
+        assert_eq!(screen_targets(&app, root, "named").mesh, Some(replacement));
     }
 
     #[test]
