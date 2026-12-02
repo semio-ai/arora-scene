@@ -26,7 +26,9 @@ use arora_scene::controls::{
 };
 use arora_scene::controls::{Pose, ScenePose};
 use arora_scene::redraw::RedrawOnChangePlugin;
-use arora_scene::robots::{Outcome, Repair, RobotLoad, RobotRequest, RobotRequests};
+use arora_scene::robots::{
+    Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
+};
 use arora_scene::stage::{BelowFloor, Environment, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{Detail, SceneOptions, ScenePlugin};
@@ -102,7 +104,7 @@ impl Served {
 static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 
 enum Request {
-    Robot(RobotRequest),
+    Robot(Box<RobotRequest>),
     Frame(Vec<String>),
     Theme(Theme),
     Environment(Environment),
@@ -111,6 +113,8 @@ enum Request {
     CancelDrag,
     Modifiers(Modifiers),
     Inertia(bool),
+    // Screen image calls.
+    ScreenImage(arora_scene::screens::ScreenImageRequest),
 }
 
 /// What the floor shows of whatever has sunk below it, as JSON from the page.
@@ -191,7 +195,7 @@ pub fn load(instance: String, glb: Vec<u8>, options: String) -> Result<(), JsVal
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Load(load)));
+        .push(Request::Robot(Box::new(RobotRequest::Load(load))));
     wake();
     Ok(())
 }
@@ -203,7 +207,35 @@ pub fn unload(instance: String) {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Unload(instance)));
+        .push(Request::Robot(Box::new(RobotRequest::Unload(instance))));
+    wake();
+}
+
+// Screen image calls.
+/// Supplies external RGBA pixels, stretched to an existing screen. A mounted
+/// renderer keeps its separate drawn target while these pixels are shown.
+#[wasm_bindgen]
+pub fn set_screen_image(
+    instance: String,
+    element: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Result<(), JsValue> {
+    let image = arora_scene::screens::ScreenImage::new(width, height, rgba).map_err(error)?;
+    REQUESTS.lock().unwrap().push(Request::ScreenImage(
+        arora_scene::screens::ScreenImageRequest::Set(instance, element, image),
+    ));
+    wake();
+    Ok(())
+}
+
+/// Restores the screen's drawn target.
+#[wasm_bindgen]
+pub fn clear_screen_image(instance: String, element: String) {
+    REQUESTS.lock().unwrap().push(Request::ScreenImage(
+        arora_scene::screens::ScreenImageRequest::Clear(instance, element),
+    ));
     wake();
 }
 
@@ -216,7 +248,7 @@ pub fn set_pose(instance: String, pose: String) -> Result<(), JsValue> {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Pose(instance, pose)));
+        .push(Request::Robot(Box::new(RobotRequest::Pose(instance, pose))));
     wake();
     Ok(())
 }
@@ -230,7 +262,9 @@ pub fn set_selection(instance: String, elements: Vec<String>) {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Select(instance, elements)));
+        .push(Request::Robot(Box::new(RobotRequest::Select(
+            instance, elements,
+        ))));
     wake();
 }
 
@@ -255,7 +289,49 @@ pub fn set_ghost(instance: String, options: String) -> Result<(), JsValue> {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Ghost(instance, style)));
+        .push(Request::Robot(Box::new(RobotRequest::Ghost(
+            instance, style,
+        ))));
+    wake();
+    Ok(())
+}
+
+/// The two public mount shapes, read without an extra tag in the page's JSON.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum MountOptions {
+    Face { element: String, face: String },
+    Instance { element: String, instance: String },
+}
+
+impl From<MountOptions> for Mount {
+    fn from(mount: MountOptions) -> Self {
+        match mount {
+            MountOptions::Face { element, face } => Self {
+                element,
+                of: MountOf::Face(face),
+            },
+            MountOptions::Instance { element, instance } => Self {
+                element,
+                of: MountOf::Instance(instance),
+            },
+        }
+    }
+}
+
+/// Sets an instance's mounts once, with the list as JSON. A face may be
+/// loaded before or after the parent. Kept across a swap, dropped on unload;
+/// mounting another instance is accepted as input but logged and ignored.
+#[wasm_bindgen]
+pub fn set_mounts(instance: String, mounts: String) -> Result<(), JsValue> {
+    let mounts: Vec<MountOptions> = serde_json::from_str(&mounts).map_err(error)?;
+    REQUESTS
+        .lock()
+        .unwrap()
+        .push(Request::Robot(Box::new(RobotRequest::Mounts(
+            instance,
+            mounts.into_iter().map(Mount::from).collect(),
+        ))));
     wake();
     Ok(())
 }
@@ -376,6 +452,7 @@ fn take_requests(
     mut below: ResMut<BelowFloor>,
     mut drags: ResMut<GizmoDrags>,
     mut modifiers: ResMut<Modifiers>,
+    mut screen_images: ResMut<arora_scene::screens::ScreenImages>,
     cameras: Query<Entity, With<arora_scene::OrbitCamera>>,
     mut bindings: Query<&mut CameraBindings, With<arora_scene::OrbitCamera>>,
     mut commands: Commands,
@@ -398,7 +475,17 @@ fn take_requests(
                     };
                 }
             }
-            Request::Robot(request) => requests.robots.push(request),
+            Request::Robot(request) => {
+                if let RobotRequest::Unload(instance) = request.as_ref() {
+                    screen_images
+                        .requests
+                        .push(arora_scene::screens::ScreenImageRequest::Forget(
+                            instance.clone(),
+                        ));
+                }
+                requests.robots.push(*request);
+            }
+            Request::ScreenImage(request) => screen_images.requests.push(request),
             Request::CancelDrag => drags.cancel_drag(),
             Request::Modifiers(held) => {
                 modifiers.set_if_neq(held);
@@ -622,7 +709,16 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_systems(First, take_requests)
     // Poses first, so a handler reading one in an event's handler reads
     // the frame the event is about.
-    .add_systems(Last, (keep_poses, emit_events, emit_pointer_events).chain());
+    .add_systems(
+        Last,
+        (
+            keep_poses,
+            keep_screen_states,
+            emit_events,
+            emit_pointer_events,
+        )
+            .chain(),
+    );
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -967,6 +1063,42 @@ pub fn element_pose(instance: &str, element: &str) -> JsValue {
             .borrow()
             .get(&(instance.to_string(), element.to_string()))
             .and_then(|pose| serde_json::to_string(pose).ok())
+            .and_then(|json| js_sys::JSON::parse(&json).ok())
+            .unwrap_or(JsValue::UNDEFINED)
+    })
+}
+
+// Direct screen-state reads, confirmed after screen derivation and image writes.
+type ScreenStates = std::collections::HashMap<(String, String), arora_scene::screens::ScreenState>;
+thread_local! {
+    static SCREEN_STATES: RefCell<ScreenStates> = RefCell::new(ScreenStates::new());
+}
+
+fn keep_screen_states(
+    screens: Res<arora_scene::screens::Screens>,
+    images: Res<arora_scene::screens::ScreenImages>,
+) {
+    let states = screens
+        .0
+        .keys()
+        .filter_map(|(instance, element)| {
+            images
+                .state(&screens, instance, element)
+                .map(|state| ((instance.clone(), element.clone()), state))
+        })
+        .collect();
+    SCREEN_STATES.with(|kept| *kept.borrow_mut() = states);
+}
+
+/// What a current screen showed in the last scene frame; undefined when no
+/// such screen exists. This never queues a scene request.
+#[wasm_bindgen]
+pub fn screen_state(instance: &str, element: &str) -> JsValue {
+    SCREEN_STATES.with(|states| {
+        states
+            .borrow()
+            .get(&(instance.to_string(), element.to_string()))
+            .and_then(|state| serde_json::to_string(state).ok())
             .and_then(|json| js_sys::JSON::parse(&json).ok())
             .unwrap_or(JsValue::UNDEFINED)
     })
@@ -1420,6 +1552,32 @@ mod tests {
     }
 
     #[test]
+    fn mount_json_accepts_both_contract_shapes_without_changing_ids() {
+        let mounts: Vec<MountOptions> = serde_json::from_str(
+            r#"[{"element":"display","face":"face@parent@target"},{"element":"tool","instance":"child"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            mounts.into_iter().map(Mount::from).collect::<Vec<_>>(),
+            vec![
+                Mount {
+                    element: "display".into(),
+                    of: MountOf::Face("face@parent@target".into())
+                },
+                Mount {
+                    element: "tool".into(),
+                    of: MountOf::Instance("child".into())
+                },
+            ]
+        );
+        assert!(serde_json::from_str::<Vec<MountOptions>>(
+            r#"[{"element":"display","face":"f","instance":"other"}]"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<Vec<MountOptions>>(r#"[{"element":"display"}]"#).is_err());
+    }
+
+    #[test]
     fn scene_ready_serializes_the_renderer_state() {
         let event = SceneEvent::SceneReady {
             backend: "webgl2",
@@ -1583,6 +1741,7 @@ mod tests {
                 ))
                 .init_resource::<Assets<Mesh>>()
                 .init_resource::<RobotRequests>()
+                .init_resource::<arora_scene::screens::ScreenImages>()
                 .init_resource::<BelowFloor>()
                 .init_resource::<GizmoDrags>()
                 .init_resource::<Modifiers>()
@@ -1964,6 +2123,7 @@ mod tests {
                 .add_message::<RequestRedraw>()
                 .init_resource::<ButtonInput<MouseButton>>()
                 .init_resource::<RobotRequests>()
+                .init_resource::<arora_scene::screens::ScreenImages>()
                 .init_resource::<BelowFloor>()
                 .insert_resource(arora_scene::stage::Stage {
                     theme: default(),

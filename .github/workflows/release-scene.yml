@@ -1,0 +1,110 @@
+name: Scene package
+
+on:
+  push:
+    tags: ["scene-v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release-scene.yml
+      - packages/scene/package.json
+
+# The release name is set here so a naming decision changes one value.
+env:
+  SCENE_PACKAGE_NAME: "@semio-ai/arora-scene"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # npm provenance; requested only by the tag-only publish step.
+    defaults:
+      run:
+        working-directory: packages/scene
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: packages/scene/package-lock.json
+
+      - name: Set the release package name
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const name = process.env.SCENE_PACKAGE_NAME;
+          if (!name) throw new Error("SCENE_PACKAGE_NAME is required");
+          for (const file of ["package.json", "package-lock.json"]) {
+            const manifest = JSON.parse(readFileSync(file, "utf8"));
+            manifest.name = name;
+            if (file === "package-lock.json") manifest.packages[""].name = name;
+            writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+          }
+          console.log(`Release package: ${name}`);
+          NODE
+
+      - name: Validate prerelease version and release tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+          if (!/^0\.1\.0-next\.(0|[1-9]\d*)$/.test(version)) {
+            throw new Error("Scene releases require a 0.1.0-next.<n> prerelease version");
+          }
+          const expected = `refs/tags/scene-v${version}`;
+          if (process.env.EVENT_NAME === "push" && process.env.RELEASE_REF !== expected) {
+            throw new Error(`Release tag must be ${expected}`);
+          }
+          console.log(`Validated scene-v${version}`);
+          NODE
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the matching wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version '=0.2.129' --locked
+
+      - run: npm ci
+
+      - name: Build both WebGPU and WebGL 2 modules
+        run: npm run build:wasm
+
+      - name: Pack the CI-built package
+        run: |
+          mkdir -p "$RUNNER_TEMP/scene-package"
+          npm pack --pack-destination "$RUNNER_TEMP/scene-package"
+          tar -xOf "$RUNNER_TEMP"/scene-package/*.tgz package/package.json > "$RUNNER_TEMP/scene-package/manifest.json"
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          const manifest = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/scene-package/manifest.json`, "utf8"));
+          if (manifest.name !== process.env.SCENE_PACKAGE_NAME) {
+            throw new Error("Packed package name differs from SCENE_PACKAGE_NAME");
+          }
+          console.log(`Packed ${manifest.name}@${manifest.version}`);
+          NODE
+
+      # Pull requests exercise packaging without a token or a registry write.
+      - name: Validate publishing on pull requests
+        if: github.event_name == 'pull_request'
+        run: npm publish "$RUNNER_TEMP"/scene-package/*.tgz --dry-run --tag next
+
+      # A matching pushed tag is the only publishing path. No secret is passed
+      # to builds or pull-request checks, and no local archive is released.
+      - name: Publish the tagged prerelease
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/scene-v')
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish "$RUNNER_TEMP"/scene-package/*.tgz --tag next --provenance --access public

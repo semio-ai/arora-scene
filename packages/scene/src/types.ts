@@ -4,6 +4,12 @@ export type Backend = "webgpu" | "webgl2";
 /** The amount of rendering work chosen when a scene starts. */
 export type Detail = "full" | "reduced";
 
+/** A current screen's confirmed source; undefined when the screen is absent. */
+export interface ScreenState {
+  source: "face" | "image" | "none";
+  face: string | null;
+}
+
 /**
  * How a scene starts. Every field is optional. The theme, environment and
  * active area and camera inertia can be changed later through the handle.
@@ -558,3 +564,8 @@ export interface GhostOptions {
    */
   depth?: "overEverything" | "tested";
 }
+
+/** Content assigned once to an element of an instance, retained across swaps. */
+export type Mount =
+  | { element: string; face: string }
+  | { element: string; instance: string };
