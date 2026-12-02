@@ -302,6 +302,7 @@ pub(crate) fn take_requests(
     mut outcomes: ResMut<RobotOutcomes>,
     mut selections: ResMut<Selections>,
     mut ghosted: ResMut<crate::ghosts::GhostedInstances>,
+    mut screen_images: Option<ResMut<crate::screens::ScreenImages>>,
     mut writes: ResMut<ValueWrites>,
     mut controls: ResMut<ControlCommands>,
     placed: Res<crate::controls::Controls>,
@@ -322,6 +323,9 @@ pub(crate) fn take_requests(
     for request in std::mem::take(&mut requests.robots) {
         match request {
             RobotRequest::Unload(instance) => {
+                if let Some(images) = screen_images.as_deref_mut() {
+                    images.forget_instance(&instance);
+                }
                 ghosted.0.remove(&instance);
                 if selections.0.contains_key(&instance) {
                     selections.0.remove(&instance);
