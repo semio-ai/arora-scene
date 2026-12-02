@@ -7,6 +7,7 @@ import type {
   GhostOptions,
   Issue,
   Modifiers,
+  Mount,
   Pose,
   Repair,
   SceneEvent,
@@ -24,6 +25,7 @@ interface Module {
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
   set_ghost: (instance: string, options: string) => void;
+  set_mounts: (instance: string, mounts: string) => void;
   frame: (instances: string[]) => void;
   set_theme: (theme: string) => void;
   set_environment: (environment: string) => void;
@@ -216,6 +218,12 @@ export interface SceneHandle {
    * a falling `opacity`.
    */
   setGhost(instance: string, ghost: GhostOptions | null): void;
+  /**
+   * Sets mounts once for this instance. Face mounts wait for both ends to
+   * load, survive a swap, and are dropped on unload. To change the list,
+   * unload and reload the instance. Instance mounts are logged and ignored.
+   */
+  setMounts(instance: string, mounts: Mount[]): void;
   /**
    * Writes a value to the robot in `instance`.
    *
@@ -611,6 +619,9 @@ export async function start(
     },
     setGhost(id, ghost) {
       wasm.set_ghost(id, ghost ? JSON.stringify(ghost) : "");
+    },
+    setMounts(id, mounts) {
+      wasm.set_mounts(id, JSON.stringify(mounts));
     },
     frame(ids = []) {
       wasm.frame(ids);
