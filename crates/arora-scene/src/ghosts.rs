@@ -168,6 +168,7 @@ mod tests {
             glb: String::new(),
             meta: Default::default(),
             joints: Vec::new(),
+            screens: Default::default(),
             issues: Vec::new(),
         }
     }

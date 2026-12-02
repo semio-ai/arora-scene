@@ -30,6 +30,8 @@
 //! light up what an old one had selected. For the same reason it drops the
 //! value writes and control adds still waiting for the instance.
 
+use std::sync::Arc;
+
 use bevy::asset::RecursiveDependencyLoadState;
 use bevy::prelude::*;
 
@@ -57,6 +59,9 @@ pub struct RobotAsset {
     pub meta: AssetMeta,
     /// Its joints, as the GLB declares them.
     pub joints: Vec<Joint>,
+    /// Every screen, in element order, with its authored size and density.
+    /// Shared immutable declarations when one load is copied to several instances.
+    pub screens: Arc<Vec<robot::Screen>>,
     /// The defects its GLB had that a repair fixes, and which were repaired.
     pub issues: Vec<Issue>,
 }
@@ -148,6 +153,10 @@ impl RobotLoad {
             log::warn!("could not read the joints of {glb}: {error:#}");
             Vec::new()
         });
+        let screens = robot::find_screens(bytes).unwrap_or_else(|error| {
+            log::warn!("could not read the screens of {glb}: {error:#}");
+            Vec::new()
+        });
         Ok(Self {
             asset: RobotAsset {
                 instance,
@@ -155,11 +164,28 @@ impl RobotLoad {
                 glb,
                 meta,
                 joints,
+                screens: Arc::new(screens),
                 issues: Vec::new(),
             },
             pose: None,
         })
     }
+}
+
+/// What occupies an element of an instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MountOf {
+    /// A face, loaded independently by the host.
+    Face(String),
+    /// Another instance. Recorded by the public input but not yet supported.
+    Instance(String),
+}
+
+/// One element's content, set once for the lifetime of its instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    pub element: String,
+    pub of: MountOf,
 }
 
 /// One thing a host asks of an instance's robot.
@@ -178,6 +204,9 @@ pub enum RobotRequest {
     /// Draw an instance's robot as a ghost in this style, or solid for none.
     /// Kept, by the instance, across a swap; dropped with it on an unload.
     Ghost(String, Option<arora_visuals::ghost::GhostStyle>),
+    /// Set an instance's mounts once. Kept across a swap, dropped on unload;
+    /// a list may arrive before either the parent or the face has loaded.
+    Mounts(String, Vec<Mount>),
 }
 
 /// What a host asks of the scene's robots, taken at the start of each frame.
@@ -199,6 +228,8 @@ pub enum Outcome {
         key: Option<String>,
         glb: String,
         joints: Vec<Joint>,
+        /// Screen element ids and dimensions in pixels, in element order.
+        screens: Vec<crate::screens::ScreenInfo>,
         /// Its elements, as `(id, name)`: the name is what the author called
         /// the element (a link's `base_link`), empty where unnamed.
         elements: Vec<(String, String)>,
@@ -290,6 +321,8 @@ pub(crate) fn take_requests(
     mut outcomes: ResMut<RobotOutcomes>,
     mut selections: ResMut<Selections>,
     mut ghosted: ResMut<crate::ghosts::GhostedInstances>,
+    mut screen_images: Option<ResMut<crate::screens::ScreenImages>>,
+    mut mounts: ResMut<crate::mounts::Mounts>,
     mut writes: ResMut<ValueWrites>,
     mut controls: ResMut<ControlCommands>,
     placed: Res<crate::controls::Controls>,
@@ -310,6 +343,10 @@ pub(crate) fn take_requests(
     for request in std::mem::take(&mut requests.robots) {
         match request {
             RobotRequest::Unload(instance) => {
+                if let Some(images) = screen_images.as_deref_mut() {
+                    images.forget_instance(&instance);
+                }
+                mounts.forget(&instance);
                 ghosted.0.remove(&instance);
                 if selections.0.contains_key(&instance) {
                     selections.0.remove(&instance);
@@ -380,6 +417,7 @@ pub(crate) fn take_requests(
                     ghosted.0.remove(&instance);
                 }
             },
+            RobotRequest::Mounts(instance, list) => mounts.set_once(instance, list),
             RobotRequest::Select(instance, elements) => {
                 if elements.is_empty() {
                     selections.0.remove(&instance);
@@ -462,6 +500,11 @@ pub(crate) fn finish_loads(
             key: asset.key.clone(),
             glb: asset.glb.clone(),
             joints: asset.joints.clone(),
+            screens: asset
+                .screens
+                .iter()
+                .map(crate::screens::ScreenInfo::from)
+                .collect(),
             elements: named(&asset.meta),
             issues: asset.issues.clone(),
         });
@@ -606,6 +649,7 @@ mod tests {
             glb: glb.into(),
             meta: AssetMeta::default(),
             joints: Vec::new(),
+            screens: Default::default(),
             issues: Vec::new(),
         }
     }
@@ -617,6 +661,7 @@ mod tests {
             .init_asset::<WorldAsset>()
             .init_resource::<RobotRequests>()
             .init_resource::<crate::ghosts::GhostedInstances>()
+            .init_resource::<crate::mounts::Mounts>()
             .init_resource::<RobotOutcomes>()
             .init_resource::<Selections>()
             .init_resource::<ValueWrites>()
