@@ -6,7 +6,7 @@ export type Detail = "full" | "reduced";
 
 /**
  * How a scene starts. Every field is optional. The theme, environment and
- * active area can be changed later through the handle.
+ * active area and camera inertia can be changed later through the handle.
  */
 export interface SceneOptions {
   /** Cast shadows. On unless turned off. */
@@ -29,6 +29,8 @@ export interface SceneOptions {
   pitch?: number;
   /** The camera's starting yaw about the model, in radians. */
   angle?: number;
+  /** Let camera motion slow to a stop after its input ends. Off when absent. */
+  inertia?: boolean;
   /** Show what sinks below the floor through it. Not shown when absent. */
   belowFloor?: BelowFloorOptions;
 }

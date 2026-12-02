@@ -74,6 +74,8 @@ pub struct SceneOptions {
     pub angle: f32,
     /// How far above the model the camera starts, in radians.
     pub pitch: f32,
+    /// Let an orbit or pan slow to a stop after its input ends. Off by default.
+    pub inertia: bool,
     /// Draw shadows. Off prices them separately.
     pub shadows: bool,
     /// Add a reference cube at the model's centre and clear to magenta. A
@@ -139,6 +141,7 @@ impl Default for SceneOptions {
             still: false,
             angle: 0.0,
             pitch: 0.4,
+            inertia: false,
             shadows: true,
             marker: false,
             unique_materials: false,
@@ -868,6 +871,7 @@ pub fn setup(mut commands: Commands, opts: Res<SceneOptions>, mut images: ResMut
             ..default()
         },
         CameraBindings {
+            inertia: opts.inertia,
             floor: Some(CAMERA_FLOOR),
             ..default()
         },
