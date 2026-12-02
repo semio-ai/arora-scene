@@ -54,21 +54,88 @@ const modules: Record<Backend, () => Promise<Module>> = {
   webgl2: () => import("../wasm/webgl2/arora_scene_wasm.js") as Promise<Module>,
 };
 
-/**
- * WebGPU when the browser can give it an adapter, WebGL2 otherwise. An
- * exposed `navigator.gpu` is not enough: a browser can expose the API and
- * still have no adapter for this device.
- */
-export async function chooseBackend(): Promise<Backend> {
-  const gpu = (
-    navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }
-  ).gpu;
-  if (!gpu) return "webgl2";
+/** One startup attempt, including what the browser reports about its adapter. */
+interface BackendProbe {
+  backend: Backend;
+  adapter: string;
+  software: boolean;
+  fellBack?: string;
+}
+
+interface GPUAdapter {
+  info?: {
+    description?: string;
+    vendor?: string;
+    architecture?: string;
+    device?: string;
+    isFallbackAdapter?: boolean;
+  };
+  isFallbackAdapter?: boolean;
+}
+
+const START_TIMEOUT = 15_000;
+const SOFTWARE_ADAPTER = /swiftshader|llvmpipe|softpipe|software/i;
+type SceneReadyEvent = Extract<SceneEvent, { type: "sceneReady" }>;
+
+function webglProbe(): BackendProbe {
+  let adapter = "";
   try {
-    return (await gpu.requestAdapter()) ? "webgpu" : "webgl2";
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2");
+    if (gl) {
+      const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      if (debug) adapter = String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) ?? "");
+      // This context is a probe only, never the canvas the renderer mounts.
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
   } catch {
-    return "webgl2";
+    // Browsers may hide renderer information. An empty name means unknown.
   }
+  return { backend: "webgl2", adapter, software: SOFTWARE_ADAPTER.test(adapter) };
+}
+
+async function probeBackend(asked?: Backend): Promise<BackendProbe> {
+  if (asked === "webgl2") return webglProbe();
+  const gpu = (navigator as Navigator & {
+    gpu?: { requestAdapter(): Promise<GPUAdapter | null> };
+  }).gpu;
+  let fellBack = "WebGPU is not available";
+  if (gpu) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const adapter = await Promise.race([
+        gpu.requestAdapter(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("WebGPU adapter probe timed out after 15 s")),
+            START_TIMEOUT,
+          );
+        }),
+      ]);
+      if (adapter) {
+        const info = adapter.info;
+        const name = info?.description ||
+          [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(" ");
+        const software = adapter.isFallbackAdapter === true ||
+          info?.isFallbackAdapter === true || SOFTWARE_ADAPTER.test(name);
+        if (!software || asked === "webgpu")
+          return { backend: "webgpu", adapter: name, software };
+        fellBack = "WebGPU offered only a software adapter";
+      } else fellBack = "WebGPU offered no adapter";
+    } catch (error) {
+      fellBack = `WebGPU adapter probe failed: ${String(error)}`;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (asked === "webgpu")
+    return { backend: "webgpu", adapter: "", software: false };
+  return { ...webglProbe(), fellBack };
+}
+
+/** Hardware WebGPU first; WebGL 2 when WebGPU is unavailable or software-only. */
+export async function chooseBackend(): Promise<Backend> {
+  return (await probeBackend()).backend;
 }
 
 /** How a robot is loaded into an instance. */
@@ -101,12 +168,12 @@ export interface LoadOptions {
  * it, rejects with a plain `Error`: nothing about its GLB went wrong.
  */
 export class LoadError extends Error {
-  constructor(
-    message: string,
-    readonly issues: Issue[],
-  ) {
+  readonly issues: Issue[];
+
+  constructor(message: string, issues: Issue[]) {
     super(message);
     this.name = "LoadError";
+    this.issues = issues;
   }
 }
 
@@ -244,7 +311,10 @@ export interface SceneHandle {
    * and `undefined` gives the whole canvas back at once.
    */
   setActiveArea(area: SceneOptions["activeArea"]): void;
-  /** Sets where the scene's events go, replacing any earlier handler. */
+  /**
+   * Sets where the scene's events go, replacing any earlier handler, and
+   * delivers the confirmed sceneReady snapshot immediately.
+   */
   onEvent(handler: (event: SceneEvent) => void): void;
 }
 
@@ -303,22 +373,31 @@ function parking(): HTMLElement {
  * Shows the page's scene in `container`, starting it, empty, with `options`
  * if it is not running; later calls move the running scene into their
  * container, and their `options` are ignored. Robots are loaded through the
- * handle.
+ * handle. Resolves after sceneReady; rejects if neither backend starts.
  */
 export function mountScene(
   container: HTMLElement,
   options: SceneOptions & { backend?: Backend } = {},
 ): Promise<SceneHandle> {
   if (!running) {
-    const canvas = document.createElement("canvas");
+    let canvas = document.createElement("canvas");
     canvas.id = "semio-scene";
     canvas.style.cssText =
       "display:block;width:100%;height:100%;outline:none;touch-action:none";
     container.append(canvas);
-    const handle = start(canvas, options);
+    const handle = start(canvas, options, (previous) => {
+      const replacement = document.createElement("canvas");
+      replacement.id = "semio-scene";
+      replacement.style.cssText = previous.style.cssText;
+      previous.replaceWith(replacement);
+      canvas = replacement;
+      if (running?.handle === handle) running.canvas = replacement;
+      return replacement;
+    });
     running = { canvas, handle };
-    // A start that fails (a module that did not download, options the scene
-    // refused) never reached the event loop, so the next call may try again.
+    // Drop a failed start so a transient download or options error can be
+    // retried. A backend that already started winit's event loop cannot be
+    // mounted again on this page; a post-mount failure needs a page reload.
     handle.catch(() => {
       if (running?.handle !== handle) return;
       canvas.remove();
@@ -339,21 +418,75 @@ export function unmountScene(container: HTMLElement): void {
     parking().append(running.canvas);
 }
 
-async function start(
+/**
+ * @internal Startup accepts a module loader so its failure paths can be
+ * checked without a GPU.
+ */
+export async function start(
   canvas: HTMLCanvasElement,
   { backend: asked, ...options }: SceneOptions & { backend?: Backend },
+  replaceCanvas: (previous: HTMLCanvasElement) => HTMLCanvasElement,
+  loadModule: (backend: Backend) => Promise<Module> = (backend) => modules[backend](),
 ): Promise<SceneHandle> {
-  const backend = asked ?? (await chooseBackend());
-  const wasm = await modules[backend]();
-  await wasm.default();
-  try {
-    wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify(options));
-  } catch (error) {
-    // winit hands the event loop to the browser by throwing, on purpose, once
-    // the scene is running. Anything else is a real failure.
-    if (!String(error).includes("Using exceptions for control flow"))
+  let probe = await probeBackend(asked);
+  const boot = async (attempt: BackendProbe) => {
+    const wasm = await loadModule(attempt.backend);
+    await wasm.default();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const ready = new Promise<SceneReadyEvent>((resolve, reject) => {
+      timeout = setTimeout(
+        () => reject(new Error(`${attempt.backend} sent no sceneReady within 15 s`)),
+        START_TIMEOUT,
+      );
+      // Installed before mount: a renderer may confirm its adapter immediately.
+      wasm.set_event_handler((event) => {
+        if (event.type !== "sceneReady") return;
+        resolve({
+          ...event,
+          backend: attempt.backend,
+          adapter: event.adapter || attempt.adapter,
+          software: event.software || attempt.software,
+          ...(attempt.fellBack === undefined ? {} : { fellBack: attempt.fellBack }),
+        });
+      });
+    });
+    try {
+      try {
+        wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify(options));
+      } catch (error) {
+        // winit hands its event loop to the browser with this exception.
+        if (!String(error).includes("Using exceptions for control flow")) throw error;
+      }
+      const confirmed = await ready;
+      if (attempt.backend === "webgpu" && confirmed.software && asked !== "webgpu")
+        throw new Error("WebGPU started with a software adapter");
+      return { wasm, ready: confirmed };
+    } catch (error) {
+      // A late event from an abandoned backend must not reach the new scene.
+      wasm.set_event_handler(() => {});
       throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  let started;
+  try {
+    started = await boot(probe);
+  } catch (error) {
+    if (probe.backend !== "webgpu") throw error;
+    canvas = replaceCanvas(canvas);
+    probe = { ...webglProbe(), fellBack: `WebGPU startup failed: ${String(error)}` };
+    try {
+      started = await boot(probe);
+    } catch (fallbackError) {
+      throw new AggregateError(
+        [error, fallbackError],
+        "Neither WebGPU nor WebGL 2 could start the scene",
+      );
+    }
   }
+  const { wasm, ready: sceneReady } = started;
+  const backend = probe.backend;
   const instances = new Map<string, Instance>();
   const robots = new Map<string, ShownRobot>();
   const instance = (id: string): Instance => {
@@ -547,6 +680,13 @@ async function start(
     },
     onEvent(handler) {
       wasm.set_event_handler(dispatch(handler));
+      // mountScene resolves after readiness, so a host subscribes afterwards.
+      // Replay that confirmed snapshot without asking the renderer to emit twice.
+      try {
+        handler(sceneReady);
+      } catch (error) {
+        console.error(error);
+      }
     },
   };
 }
