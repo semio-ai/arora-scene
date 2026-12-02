@@ -79,8 +79,8 @@ fn drawn_target(screen: &Screen, colour: Color) -> Image {
     image.texture_descriptor.usage |= TextureUsages::COPY_DST;
     let pixel = colour.to_srgba().to_u8_array();
     if let Some(data) = &mut image.data {
-        for target in data.chunks_exact_mut(4) {
-            target.copy_from_slice(&pixel);
+        for target in data.as_chunks_mut::<4>().0 {
+            *target = pixel;
         }
     }
     image
@@ -142,7 +142,7 @@ fn sync_screens(
 ) {
     let mut wanted = HashMap::new();
     for (root, instance, members, asset) in &roots {
-        for screen in &asset.screens {
+        for screen in asset.screens.iter() {
             let node = members.nodes().iter().copied().find(|node| {
                 elements
                     .get(*node)

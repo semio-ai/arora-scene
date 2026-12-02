@@ -30,6 +30,8 @@
 //! light up what an old one had selected. For the same reason it drops the
 //! value writes and control adds still waiting for the instance.
 
+use std::sync::Arc;
+
 use bevy::asset::RecursiveDependencyLoadState;
 use bevy::prelude::*;
 
@@ -58,7 +60,8 @@ pub struct RobotAsset {
     /// Its joints, as the GLB declares them.
     pub joints: Vec<Joint>,
     /// Every screen, in element order, with its authored size and density.
-    pub screens: Vec<robot::Screen>,
+    /// Shared immutable declarations when one load is copied to several instances.
+    pub screens: Arc<Vec<robot::Screen>>,
     /// The defects its GLB had that a repair fixes, and which were repaired.
     pub issues: Vec<Issue>,
 }
@@ -161,7 +164,7 @@ impl RobotLoad {
                 glb,
                 meta,
                 joints,
-                screens,
+                screens: Arc::new(screens),
                 issues: Vec::new(),
             },
             pose: None,
@@ -620,7 +623,7 @@ mod tests {
             glb: glb.into(),
             meta: AssetMeta::default(),
             joints: Vec::new(),
-            screens: Vec::new(),
+            screens: Default::default(),
             issues: Vec::new(),
         }
     }

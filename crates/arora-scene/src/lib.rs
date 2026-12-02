@@ -1768,7 +1768,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
-                    screens: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 })
                 .id();
@@ -1844,7 +1844,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
-                    screens: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 Transform::default(),
@@ -1904,7 +1904,7 @@ mod tests {
                 glb: String::new(),
                 meta: Default::default(),
                 joints: Vec::new(),
-                screens: Vec::new(),
+                screens: Default::default(),
                 issues: Vec::new(),
             })
             .id();
@@ -1970,7 +1970,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
-                    screens: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 robots::Incoming,
