@@ -5322,7 +5322,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vizij-face-layer"
 version = "0.1.0"
-source = "git+https://github.com/vizij-ai/vizij-rs?rev=cb84507da444066f4ffffe3ff43b3271a80e9a91#cb84507da444066f4ffffe3ff43b3271a80e9a91"
+source = "git+https://github.com/vizij-ai/vizij-rs?rev=306969bb46b582cfffe65a1200f1164c5efa56c4#306969bb46b582cfffe65a1200f1164c5efa56c4"
 dependencies = [
  "anyhow",
  "arora-visuals",

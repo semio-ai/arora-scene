@@ -3,10 +3,9 @@
 //! A host — a device stream, an inspector, a page — writes feature values
 //! addressed by the ids `RobotData` gives: an animatable, which lands
 //! wherever its bindings say, or an element directly. [`apply_values`] is the
-//! single place they reach the world, and it requests a frame whenever it
-//! applied anything, so a push is drawn the frame it arrives even when the
-//! scene is otherwise idle and not redrawing. Any feature added here is
-//! covered by that without a second thought.
+//! single place they reach the world. A joint write that changes its pose
+//! or gizmo requests a frame; other features request one whenever applied.
+//! Accepted writes are reported even when their joint pose already matches.
 
 use std::collections::HashMap;
 
@@ -220,6 +219,7 @@ pub fn apply_values(
     }
     writes.0 = later;
     let mut count = 0;
+    let mut changed = false;
     for write in now {
         let before = count;
         let on: Vec<_> = match &write.instance {
@@ -237,12 +237,13 @@ pub fn apply_values(
                 for joint in joints {
                     let at = joint.joint_value(value);
                     if let Ok(mut transform) = transforms.get_mut(joint.body) {
-                        *transform = joint.pose(at);
+                        changed |= transform.set_if_neq(joint.pose(at));
                         count += 1;
                     }
                     for mut gizmo in &mut joint_gizmos {
                         if gizmo.target == joint.body && gizmo.value != at {
                             gizmo.value = at;
+                            changed = true;
                         }
                     }
                 }
@@ -361,6 +362,7 @@ pub fn apply_values(
                     &mut euler,
                 ) {
                     count += 1;
+                    changed = true;
                 }
             }
         }
@@ -369,7 +371,7 @@ pub fn apply_values(
         }
     }
     applied.count = count;
-    if count > 0 {
+    if changed {
         redraw.write(RequestRedraw);
     }
 }
@@ -795,6 +797,87 @@ mod tests {
             .rotation
             .to_axis_angle()
             .1
+    }
+
+    /// Equal requests still acknowledge delivery, but only a change to the
+    /// current body or gizmo needs another frame. No request cache may hide
+    /// an external pose change or a replacement body's first write.
+    #[test]
+    fn equal_joint_writes_acknowledge_without_another_redraw() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .add_message::<RequestRedraw>()
+            .add_plugins(ValuesPlugin);
+        let body = showing(&mut app, "a");
+        app.update();
+        let push = |app: &mut App, value, stamp| {
+            app.world_mut()
+                .resource_mut::<Messages<RequestRedraw>>()
+                .clear();
+            write(app, "a", value);
+            app.world_mut()
+                .resource_mut::<ValueWrites>()
+                .0
+                .last_mut()
+                .unwrap()
+                .stamp = Some(stamp);
+            app.update();
+            let applied = app.world().resource::<AppliedValues>();
+            assert_eq!(applied.count, 1);
+            assert_eq!(applied.stamps, vec![stamp]);
+            app.world().resource::<Messages<RequestRedraw>>().len()
+        };
+        assert_eq!(push(&mut app, 0.5, 1.0), 1);
+        let written = app
+            .world()
+            .entity(body)
+            .get_ref::<Transform>()
+            .unwrap()
+            .last_changed();
+        assert_eq!(push(&mut app, 0.5, 2.0), 0);
+        assert_eq!(
+            app.world()
+                .entity(body)
+                .get_ref::<Transform>()
+                .unwrap()
+                .last_changed(),
+            written
+        );
+        assert_eq!(push(&mut app, 0.75, 3.0), 1);
+
+        let gizmo = app
+            .world_mut()
+            .spawn(JointGizmo::new(
+                body,
+                Entity::PLACEHOLDER,
+                arora_visuals::joint_gizmo::JointMotion::Turn,
+                Dir3::X,
+                -1.0,
+                1.0,
+                0.0,
+                Color::WHITE,
+            ))
+            .id();
+        assert_eq!(push(&mut app, 0.75, 3.1), 1, "a stale gizmo is corrected");
+        assert_eq!(app.world().get::<JointGizmo>(gizmo).unwrap().value, 0.75);
+        assert_eq!(push(&mut app, 0.75, 3.2), 0);
+
+        // The same request must restore a body changed by another writer.
+        *app.world_mut().get_mut::<Transform>(body).unwrap() = Transform::default();
+        assert_eq!(push(&mut app, 0.75, 4.0), 1);
+        assert!((turned(&app, body) - 0.75).abs() < 1e-5);
+
+        // A replaced joint binding uses its current body, even at the same value.
+        let replacement = app.world_mut().spawn(Transform::default()).id();
+        let mut rigs = app.world_mut().query::<&mut JointRig>();
+        let mut rig = rigs.single_mut(app.world_mut()).unwrap();
+        rig.0.insert(
+            TILT.into(),
+            vec![JointBinding::new(&tilt(), replacement, Transform::default()).unwrap()],
+        );
+        assert_eq!(push(&mut app, 0.75, 5.0), 1);
+        assert!((turned(&app, replacement) - 0.75).abs() < 1e-5);
     }
 
     /// A material write through an animatable changes its own robot's
