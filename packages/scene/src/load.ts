@@ -25,6 +25,7 @@ interface Module {
   set_selection: (instance: string, elements: string[]) => void;
   set_ghost: (instance: string, options: string) => void;
   frame: (instances: string[]) => void;
+  set_inertia: (on: boolean) => void;
   set_theme: (theme: string) => void;
   set_environment: (environment: string) => void;
   set_below_floor: (options: string) => void;
@@ -297,6 +298,8 @@ export interface SceneHandle {
    * asked.
    */
   frame(instances?: string[]): void;
+  /** Let camera motion slow to a stop after the input ends, or stop with it. */
+  setInertia(on: boolean): void;
   setTheme(theme: NonNullable<SceneOptions["theme"]>): void;
   setEnvironment(environment: NonNullable<SceneOptions["environment"]>): void;
   /**
@@ -619,6 +622,9 @@ export async function start(
     },
     frame(ids = []) {
       wasm.frame(ids);
+    },
+    setInertia(on) {
+      wasm.set_inertia(on);
     },
     setTheme(theme) {
       wasm.set_theme(theme);

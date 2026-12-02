@@ -6,7 +6,7 @@ export type Detail = "full" | "reduced";
 
 /**
  * How a scene starts. Every field is optional. The theme, environment and
- * active area can be changed later through the handle.
+ * active area and camera inertia can be changed later through the handle.
  */
 export interface SceneOptions {
   /** Fixed at mount. Automatic uses reduced on software and full otherwise. */
@@ -15,10 +15,11 @@ export interface SceneOptions {
   shadows?: boolean;
   theme?: "dark" | "light";
   /**
-   * `"sky"` shows a sky, with an aurora under the dark theme; `"plain"` (the
-   * default) is the ground colour all the way up.
+   * `"sky"` shows a sky, with an aurora under the dark theme; `"stillSky"`
+   * holds that aurora at time zero. `"plain"` (the default) is the ground
+   * colour all the way up.
    */
-  environment?: "plain" | "sky";
+  environment?: "plain" | "sky" | "stillSky";
   /**
    * The part of the canvas left visible beside the host's panels,
    * `[x, y, width, height]` in CSS pixels. The camera frames the robots in
@@ -31,6 +32,8 @@ export interface SceneOptions {
   pitch?: number;
   /** The camera's starting yaw about the model, in radians. */
   angle?: number;
+  /** Let camera motion slow to a stop after its input ends. Off when absent. */
+  inertia?: boolean;
   /** Show what sinks below the floor through it. Not shown when absent. */
   belowFloor?: BelowFloorOptions;
 }
@@ -334,8 +337,8 @@ export type ControlCommand =
  * The modifier keys held, as the host has them. The scene cannot read them
  * itself: its canvas sees keys only while it has focus. So the host passes
  * them in (`scene.setModifiers`), from its own pointer and keyboard events.
- * The scene gives them no meaning: it stamps them on each `control` event
- * for the driver to act on.
+ * The scene gives them no meaning: it stamps them on each `control` and
+ * `pick` event for the driver to act on.
  */
 export interface Modifiers {
   alt: boolean;
@@ -394,9 +397,23 @@ export type SceneEvent =
   | ({ type: "overlay" } & OverlayFrame)
   /**
    * A click on a robot, by its instance: the element under it, or `null` for
-   * a click that hit no element.
+   * a click that hit no element. `path` is its root-first chain of element
+   * ids, empty for a miss; `modifiers` are what the host last set.
    */
-  | { type: "pick"; instance: string; element: string | null }
+  | {
+      type: "pick";
+      instance: string;
+      element: string | null;
+      path: string[];
+      modifiers: Modifiers;
+    }
+  /** The element under the pointer changed; sent at most once per frame. */
+  | {
+      type: "hover";
+      instance: string | null;
+      element: string | null;
+      path: string[];
+    }
   /** A drag on a control the driver added. */
   | ({ type: "control" } & ControlEvent)
   /**
@@ -481,8 +498,10 @@ export interface ShownRobot {
   instance: string;
   key?: string;
   joints: Joint[];
-  /** Each element's id with the name its author gave it, `""` where unnamed. */
-  elements: { id: string; name: string }[];
+  /** Each element's authored name (`""` if unnamed) and parent id (`null` for a root). */
+  elements: { id: string; name: string; parent: string | null }[];
+  /** Screens in element order, with dimensions in pixels. Empty when none. */
+  screens: { element: string; width: number; height: number }[];
   /** What its GLB had that a repair fixes; empty for a clean GLB. */
   issues: Issue[];
 }

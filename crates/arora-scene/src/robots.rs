@@ -30,6 +30,8 @@
 //! light up what an old one had selected. For the same reason it drops the
 //! value writes and control adds still waiting for the instance.
 
+use std::sync::Arc;
+
 use bevy::asset::RecursiveDependencyLoadState;
 use bevy::prelude::*;
 
@@ -57,6 +59,9 @@ pub struct RobotAsset {
     pub meta: AssetMeta,
     /// Its joints, as the GLB declares them.
     pub joints: Vec<Joint>,
+    /// Every screen, in element order, with its authored size and density.
+    /// Shared immutable declarations when one load is copied to several instances.
+    pub screens: Arc<Vec<robot::Screen>>,
     /// The defects its GLB had that a repair fixes, and which were repaired.
     pub issues: Vec<Issue>,
 }
@@ -148,6 +153,10 @@ impl RobotLoad {
             log::warn!("could not read the joints of {glb}: {error:#}");
             Vec::new()
         });
+        let screens = robot::find_screens(bytes).unwrap_or_else(|error| {
+            log::warn!("could not read the screens of {glb}: {error:#}");
+            Vec::new()
+        });
         Ok(Self {
             asset: RobotAsset {
                 instance,
@@ -155,6 +164,7 @@ impl RobotLoad {
                 glb,
                 meta,
                 joints,
+                screens: Arc::new(screens),
                 issues: Vec::new(),
             },
             pose: None,
@@ -199,6 +209,8 @@ pub enum Outcome {
         key: Option<String>,
         glb: String,
         joints: Vec<Joint>,
+        /// Screen element ids and dimensions in pixels, in element order.
+        screens: Vec<crate::screens::ScreenInfo>,
         /// Its elements, as `(id, name)`: the name is what the author called
         /// the element (a link's `base_link`), empty where unnamed.
         elements: Vec<(String, String)>,
@@ -462,6 +474,11 @@ pub(crate) fn finish_loads(
             key: asset.key.clone(),
             glb: asset.glb.clone(),
             joints: asset.joints.clone(),
+            screens: asset
+                .screens
+                .iter()
+                .map(crate::screens::ScreenInfo::from)
+                .collect(),
             elements: named(&asset.meta),
             issues: asset.issues.clone(),
         });
@@ -606,6 +623,7 @@ mod tests {
             glb: glb.into(),
             meta: AssetMeta::default(),
             joints: Vec::new(),
+            screens: Default::default(),
             issues: Vec::new(),
         }
     }

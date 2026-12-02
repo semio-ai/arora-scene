@@ -28,6 +28,7 @@ pub mod ready;
 pub mod redraw;
 pub mod robot;
 pub mod robots;
+pub mod screens;
 pub mod stage;
 pub mod toggles;
 #[cfg(feature = "test_window")]
@@ -98,6 +99,8 @@ pub struct SceneOptions {
     pub angle: f32,
     /// How far above the model the camera starts, in radians.
     pub pitch: f32,
+    /// Let an orbit or pan slow to a stop after its input ends. Off by default.
+    pub inertia: bool,
     /// Draw shadows. Off prices them separately.
     pub shadows: bool,
     /// Add a reference cube at the model's centre and clear to magenta. A
@@ -164,6 +167,7 @@ impl Default for SceneOptions {
             still: false,
             angle: 0.0,
             pitch: 0.4,
+            inertia: false,
             shadows: true,
             marker: false,
             unique_materials: false,
@@ -233,7 +237,11 @@ impl Plugin for ScenePlugin {
             arora_visuals::annotation::AnnotationPlugin,
             values::ValuesPlugin,
         ))
-        .add_plugins((controls::ControlsPlugin, ready::ReadyPlugin))
+        .add_plugins((
+            controls::ControlsPlugin,
+            ready::ReadyPlugin,
+            screens::ScreensPlugin,
+        ))
         .add_plugins(hide_ghosted_controls)
         .init_resource::<WashChoice>()
         // Read by the scene's gizmo systems; the test window's toggles set it.
@@ -421,13 +429,6 @@ pub(crate) struct WantedJoint {
     /// A value asked for from outside, applied once through the gizmo's own
     /// clamp. Lets a headless run show a limit holding.
     asked: Option<f32>,
-}
-
-/// The screen the robot declared, and the texture a face is drawing into.
-#[derive(Resource)]
-struct ScreenMount {
-    screen: robot::Screen,
-    texture: Handle<Image>,
 }
 
 /// Selects the joint to put a gizmo on, or lists what there is.
@@ -861,22 +862,12 @@ fn queue_loads(
     }
 }
 
-/// Builds the screen the robot declares and hands back the texture it shows.
+/// Reserves the first screen's target for a native host before startup.
 ///
-/// A `screen` in `RobotData` is `{width, height, resolution}` with no
-/// geometry — a declaration, not a mesh. **The scene owns the surface and
-/// whoever draws the content owns the pixels**, and this function is that
-/// seam: it sizes the texture from the screen's own metres and
-/// pixels-per-metre, builds the quad, and returns the handle. Anything that
-/// can render into a Bevy image can fill it, and a screen nobody fills stays
-/// blank rather than failing.
-///
-/// Returns `None` when the robot declares no screen.
-///
-/// This runs before the app does, because the screen's size comes out of the
-/// robot's JSON rather than out of the world — so a host that loads its
-/// assets after startup needs this driven by the asset's own load, which is
-/// the open piece of the dynamic-loading story rather than a detail of it.
+/// Every loaded instance builds all of its screens through [`screens`],
+/// including named nodes and later swaps. This compatibility seam returns
+/// the target the first matching screen will use, without a separate quad
+/// spawning path. Returns `None` when the robot declares no screen.
 pub fn mount_screen(
     app: &mut App,
     assets: &std::path::Path,
@@ -892,79 +883,11 @@ pub fn mount_screen(
             return None;
         }
     };
-
-    let (width, height) = screen.texture_size();
-    log::info!(
-        "screen: {:.3}x{:.3}m at {:.2?}, backed by a {width}x{height} texture",
-        screen.width,
-        screen.height,
-        screen.transform.translation,
-    );
-
-    // Sized from the screen's own metres and pixels-per-metre, as Studio sizes
-    // its RenderTexture. No COPY_SRC: this texture is sampled by the quad's
-    // material on the GPU and never read back.
-    let texture = app
-        .world_mut()
-        .resource_mut::<Assets<Image>>()
-        .add(Image::new_target_texture(
-            width,
-            height,
-            TextureFormat::Rgba8Unorm,
-            Some(TextureFormat::Rgba8UnormSrgb),
-        ));
-
-    app.insert_resource(ScreenMount {
-        screen,
-        texture: texture.clone(),
-    })
-    // Update, not Startup: the node it attaches to does not exist until the
-    // glTF scene has spawned.
-    .add_systems(Update, spawn_screen);
-
-    Some(texture)
-}
-
-/// Builds the quad the robot's screen only describes, and hangs its texture
-/// on it.
-///
-/// The quad goes *under* the screen's own glTF node, not at the world position
-/// that node resolves to. A screen is bolted to a robot that moves: parent it
-/// and every joint above it carries it for free; place it in world space and
-/// it stays behind the moment a neck turns.
-///
-/// Runs until the node appears, since the glTF scene spawns asynchronously.
-fn spawn_screen(
-    mount: Res<ScreenMount>,
-    mut placed: Local<bool>,
-    names: Query<(Entity, &Name)>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut commands: Commands,
-) {
-    if *placed {
-        return;
-    }
-    // Unnamed glTF nodes are named for their index, which is the only handle
-    // on a node the robot's own metadata refers to.
-    let wanted = format!("GltfNode{}", mount.screen.node);
-    let Some((node, _)) = names.iter().find(|(_, name)| name.as_str() == wanted) else {
-        return;
-    };
-    *placed = true;
-    commands.spawn((
-        Mesh3d(meshes.add(Rectangle::new(mount.screen.width, mount.screen.height))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(mount.texture.clone()),
-            // Whatever draws into the screen has already lit its own content,
-            // so the scene's lights must not get a second say over it.
-            unlit: true,
-            ..default()
-        })),
-        Transform::IDENTITY,
-        ChildOf(node),
-    ));
-    log::info!("screen quad attached under {wanted}");
+    Some(screens::reserve_native_target(
+        app,
+        robot_glb.to_string(),
+        &screen,
+    ))
 }
 
 pub fn setup(mut commands: Commands, opts: Res<SceneOptions>, mut images: ResMut<Assets<Image>>) {
@@ -1000,6 +923,7 @@ pub fn setup(mut commands: Commands, opts: Res<SceneOptions>, mut images: ResMut
             ..default()
         },
         CameraBindings {
+            inertia: opts.inertia,
             floor: Some(CAMERA_FLOOR),
             ..default()
         },
@@ -1900,6 +1824,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 })
                 .id();
@@ -1975,6 +1900,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 Transform::default(),
@@ -2034,6 +1960,7 @@ mod tests {
                 glb: String::new(),
                 meta: Default::default(),
                 joints: Vec::new(),
+                screens: Default::default(),
                 issues: Vec::new(),
             })
             .id();
@@ -2099,6 +2026,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 robots::Incoming,

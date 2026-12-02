@@ -10,7 +10,7 @@
 //! from the default view they recede down the line toward the hills.
 //!
 //! The ribbons sway mostly side to side, with a little rise and fall. That
-//! motion is the vertex shader's, from the time the view already carries and
+//! motion is the vertex shader's, from the view's time (or a held time) and
 //! the curtain's shape in its material: the mesh is only a strip of `uv`s,
 //! uploaded once, so a swaying curtain costs the CPU nothing per frame. Each
 //! curtain's bounds cover everywhere its sway can carry it, so the engine's
@@ -49,9 +49,7 @@ pub struct Aurora {
     /// turns edge-on and then stops dead, which reads as a hard line; a real
     /// curtain's brightness falls away there over its thickness.
     pub edge_fade: f32,
-    /// The curtains' colours, as a gradient through all three: what Studio
-    /// calls `auroraColor1` to `auroraColor3`, and what an app replaces to put
-    /// its own brand in the sky.
+    /// The curtains' colours, as a gradient through all three.
     ///
     /// Where on the gradient a point falls is set by a field of noise laid
     /// over the sky and slowly changing, not by where the point is on its
@@ -90,7 +88,7 @@ impl Default for Aurora {
     }
 }
 
-/// One curtain's place in the sky, and its colours from Studio's aurora.
+/// One curtain's place in the sky and share of the aurora's brightness.
 struct Curtain {
     /// How far to the right of overhead it runs, in metres; negative is left.
     offset: f32,
@@ -179,7 +177,7 @@ fn shapes() -> [Curtain; 5] {
 /// several kilometres.
 const SEGMENTS: usize = 240;
 
-#[derive(ShaderType, Clone, Debug, Default)]
+#[derive(ShaderType, Clone, Debug, Default, PartialEq)]
 pub struct AuroraUniform {
     pub colours: [Vec4; 3],
     pub brightness: f32,
@@ -187,6 +185,8 @@ pub struct AuroraUniform {
     pub colour_scale: f32,
     pub colour_speed: f32,
     pub colour_lift: f32,
+    /// Negative follows the view's clock; otherwise holds this time in seconds.
+    pub time: f32,
     pub _padding: Vec3,
     /// The curtain's [`Curtain::offset`], `from`, `to` and `lift`.
     pub place: Vec4,
@@ -237,6 +237,7 @@ impl Material for AuroraMaterial {
 
 /// A curtain, by its index in [`shapes`].
 #[derive(Component)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct AuroraCurtain {
     index: usize,
 }
@@ -281,7 +282,8 @@ impl Plugin for AuroraPlugin {
                 Update,
                 (
                     show_at_night.run_if(resource_changed::<Stage>),
-                    (tint, bound).run_if(resource_changed::<Aurora>),
+                    tint.run_if(resource_changed::<Aurora>.or_eager(resource_changed::<Stage>)),
+                    bound.run_if(resource_changed::<Aurora>),
                 ),
             );
     }
@@ -350,7 +352,8 @@ fn hang_curtains(
 
 /// Shows the curtains under the night sky only.
 fn show_at_night(stage: Res<Stage>, mut curtains: Query<&mut Visibility, With<AuroraCurtain>>) {
-    let night = stage.environment == Environment::Sky && stage.theme == Theme::Dark;
+    let night = matches!(stage.environment, Environment::Sky | Environment::StillSky)
+        && stage.theme == Theme::Dark;
     for mut visibility in &mut curtains {
         *visibility = if night {
             Visibility::Inherited
@@ -363,6 +366,7 @@ fn show_at_night(stage: Res<Stage>, mut curtains: Query<&mut Visibility, With<Au
 /// Gives each curtain its colours, its share of the brightness, and the shape
 /// and motion the vertex shader sways it by.
 fn tint(
+    stage: Res<Stage>,
     aurora: Res<Aurora>,
     opts: Res<SceneOptions>,
     curtains: Query<(&AuroraCurtain, &MeshMaterial3d<AuroraMaterial>)>,
@@ -382,6 +386,11 @@ fn tint(
                 colour_scale: aurora.colour_scale,
                 colour_speed: aurora.colour_speed,
                 colour_lift: aurora.colour_lift,
+                time: if stage.environment == Environment::StillSky {
+                    0.0
+                } else {
+                    -1.0
+                },
                 place: Vec4::new(shape.offset, shape.from, shape.to, shape.lift),
                 form: Vec4::new(shape.height, shape.bend, shape.bends, shape.phase),
                 motion: Vec4::new(aurora.wave, aurora.speed, aurora.altitude, 0.0),
@@ -403,5 +412,118 @@ fn bound(
     let shapes = shapes();
     for (curtain, mut aabb) in &mut curtains {
         *aabb = reach(&shapes[curtain.index], &aurora, &opts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    fn world() -> (World, Vec<Entity>) {
+        let mut world = World::new();
+        world.insert_resource(SceneOptions::default());
+        world.insert_resource(Aurora::default());
+        world.insert_resource(Stage {
+            environment: Environment::Sky,
+            theme: Theme::Dark,
+            lighting: default(),
+        });
+        world.init_resource::<Assets<AuroraMaterial>>();
+        let curtains = (0..shapes().len())
+            .map(|index| {
+                let material = world
+                    .resource_mut::<Assets<AuroraMaterial>>()
+                    .add(AuroraMaterial::default());
+                world
+                    .spawn((
+                        AuroraCurtain { index },
+                        MeshMaterial3d(material),
+                        Visibility::Hidden,
+                    ))
+                    .id()
+            })
+            .collect();
+        (world, curtains)
+    }
+
+    fn uniforms(world: &World, curtains: &[Entity]) -> Vec<AuroraUniform> {
+        curtains
+            .iter()
+            .map(|entity| {
+                let handle = world
+                    .get::<MeshMaterial3d<AuroraMaterial>>(*entity)
+                    .unwrap();
+                world
+                    .resource::<Assets<AuroraMaterial>>()
+                    .get(&handle.0)
+                    .unwrap()
+                    .aurora
+                    .clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn still_sky_keeps_the_same_curtains_with_only_the_time_held() {
+        let (mut world, curtains) = world();
+        world.run_system_once(show_at_night).unwrap();
+        world.run_system_once(tint).unwrap();
+        let animated = uniforms(&world, &curtains);
+        assert!(animated.iter().all(|uniform| uniform.time < 0.0));
+        assert!(curtains
+            .iter()
+            .all(|entity| { world.get::<Visibility>(*entity) == Some(&Visibility::Inherited) }));
+
+        world.resource_mut::<Stage>().environment = Environment::StillSky;
+        world.run_system_once(show_at_night).unwrap();
+        world.run_system_once(tint).unwrap();
+        let held = uniforms(&world, &curtains);
+        for (mut moving, fixed) in animated.into_iter().zip(&held) {
+            assert_eq!(fixed.time, 0.0);
+            moving.time = fixed.time;
+            assert_eq!(&moving, fixed, "only the clock changes");
+        }
+        assert!(curtains
+            .iter()
+            .all(|entity| { world.get::<Visibility>(*entity) == Some(&Visibility::Inherited) }));
+        world.run_system_once(tint).unwrap();
+        assert_eq!(uniforms(&world, &curtains), held, "held across updates");
+
+        world.resource_mut::<Stage>().environment = Environment::Sky;
+        world.run_system_once(tint).unwrap();
+        assert!(
+            uniforms(&world, &curtains)
+                .iter()
+                .all(|uniform| uniform.time < 0.0),
+            "switching back resumes the view clock"
+        );
+    }
+
+    #[test]
+    fn still_sky_curtains_follow_the_same_theme_as_sky() {
+        let (mut world, curtains) = world();
+        for environment in [Environment::Sky, Environment::StillSky, Environment::Plain] {
+            for theme in [Theme::Dark, Theme::Light] {
+                *world.resource_mut::<Stage>() = Stage {
+                    environment,
+                    theme,
+                    lighting: default(),
+                };
+                world.run_system_once(show_at_night).unwrap();
+                let expected = if environment != Environment::Plain && theme == Theme::Dark {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                assert!(
+                    curtains
+                        .iter()
+                        .all(|entity| { world.get::<Visibility>(*entity) == Some(&expected) }),
+                    "{environment:?} {theme:?}"
+                );
+            }
+        }
     }
 }

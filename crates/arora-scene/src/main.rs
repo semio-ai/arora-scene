@@ -322,6 +322,7 @@ fn main() {
         still: cli.still,
         angle: cli.angle,
         pitch: cli.pitch,
+        inertia: false,
         shadows: !cli.no_shadows,
         marker: cli.marker,
         unique_materials: cli.unique_materials,
