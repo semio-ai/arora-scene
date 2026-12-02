@@ -451,9 +451,26 @@ pub struct FloorUniform {
 
 /// The floor's material; see `floor.wesl`.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
+#[bind_group_data(FloorMaterialKey)]
 pub struct FloorMaterial {
     #[uniform(0)]
     pub surface: FloorUniform,
+    /// Reduced skips floor shadow sampling while keeping the grid and warnings.
+    pub reduced: bool,
+}
+
+/// The fixed floor shader variant; uniform colours and warning controls stay shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FloorMaterialKey {
+    reduced: bool,
+}
+
+impl From<&FloorMaterial> for FloorMaterialKey {
+    fn from(material: &FloorMaterial) -> Self {
+        Self {
+            reduced: material.reduced,
+        }
+    }
 }
 
 impl FloorMaterial {
@@ -491,8 +508,13 @@ impl Material for FloorMaterial {
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.reduced {
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("REDUCED_FLOOR".into());
+            }
+        }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(true);
         }
@@ -549,7 +571,8 @@ impl Plugin for StagePlugin {
                 apply_look.run_if(
                     resource_changed::<Stage>
                         .or_else(resource_changed::<Palette>)
-                        .or_else(resource_changed::<BelowFloor>),
+                        .or_else(resource_changed::<BelowFloor>)
+                        .or_else(resource_changed::<SceneOptions>),
                 ),
                 look_below_floor.run_if(resource_changed::<BelowFloor>),
                 apply_lighting.run_if(resource_changed::<Stage>),
@@ -703,6 +726,7 @@ fn stage_keys(keys: Res<ButtonInput<KeyCode>>, mut stage: ResMut<Stage>) {
 /// and the floor with its grid.
 #[allow(clippy::too_many_arguments)]
 fn apply_look(
+    opts: Res<SceneOptions>,
     stage: Res<Stage>,
     palette: Res<Palette>,
     below: Res<BelowFloor>,
@@ -726,6 +750,7 @@ fn apply_look(
     for handle in &floor {
         if let Some(mut material) = floors.get_mut(&handle.0) {
             material.surface = floor_for(stage.theme, look, &below);
+            material.reduced = opts.detail == crate::Detail::Reduced;
         }
     }
 }
@@ -839,6 +864,53 @@ mod tests {
         world.spawn((MeshMaterial3d(sky), Dome));
         world.spawn((MeshMaterial3d(floor), Floor));
         (world, main, anchor)
+    }
+
+    #[test]
+    fn reduced_floor_keeps_grid_and_below_floor_controls_in_both_themes() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let (mut world, ..) = world(stage(Environment::Plain, Lighting::World, theme));
+            world.resource_mut::<SceneOptions>().detail = crate::Detail::Reduced;
+            for below in [false, true] {
+                world.resource_mut::<BelowFloor>().show = below;
+                world.run_system_once(apply_look).unwrap();
+                let shown = floor(&mut world);
+                assert_eq!(shown.cell, 1.0);
+                assert_eq!(shown.section, 10.0);
+                assert_eq!(shown.minor_width, 1.0);
+                assert_eq!(shown.major_width, 1.5);
+                assert_eq!(shown.below, if below { 1.0 } else { 0.0 });
+                assert!(shown.fade_distance > 0.0);
+                assert_ne!(shown.colour, shown.minor_colour);
+                let handle = world
+                    .query_filtered::<&MeshMaterial3d<FloorMaterial>, With<Floor>>()
+                    .single(&world)
+                    .unwrap();
+                let material = world
+                    .resource::<Assets<FloorMaterial>>()
+                    .get(&handle.0)
+                    .unwrap();
+                assert!(FloorMaterialKey::from(material).reduced);
+                assert_eq!(material.blends(), below);
+            }
+        }
+    }
+
+    #[test]
+    fn full_floor_retains_original_shader_and_grid() {
+        let (mut world, ..) = world(stage(Environment::Plain, Lighting::World, Theme::Dark));
+        world.run_system_once(apply_look).unwrap();
+        let handle = world
+            .query_filtered::<&MeshMaterial3d<FloorMaterial>, With<Floor>>()
+            .single(&world)
+            .unwrap();
+        let material = world
+            .resource::<Assets<FloorMaterial>>()
+            .get(&handle.0)
+            .unwrap();
+        assert!(!FloorMaterialKey::from(material).reduced);
+        assert_eq!(material.surface.cell, 1.0);
+        assert!(!material.blends());
     }
 
     /// The floor stays beneath the camera at its own height, wherever the

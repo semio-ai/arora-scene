@@ -9,6 +9,8 @@ export type Detail = "full" | "reduced";
  * active area can be changed later through the handle.
  */
 export interface SceneOptions {
+  /** Fixed at mount. Automatic uses reduced on software and full otherwise. */
+  detail?: Detail;
   /** Cast shadows. On unless turned off. */
   shadows?: boolean;
   theme?: "dark" | "light";
