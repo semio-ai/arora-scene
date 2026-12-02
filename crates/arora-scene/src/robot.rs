@@ -19,6 +19,8 @@ use serde_json::Value as Json;
 /// no geometry of its own. Whoever renders it builds the quad.
 #[derive(Debug, Clone)]
 pub struct Screen {
+    /// The screen element id the host addresses.
+    pub element: String,
     /// The glTF node that declares the screen. The quad belongs *under* this
     /// node rather than at its world position: a screen is mounted on a robot
     /// that moves, so it has to inherit whatever the joints above it do.
@@ -276,9 +278,17 @@ fn world_transform(nodes: &[Json], parent: &[usize], index: usize) -> Transform 
     transform
 }
 
-/// Finds the screen a robot declares, and where it ends up once its ancestors
-/// have had their say.
+/// Finds the first screen a robot declares, for a host that needs one target.
 pub fn find_screen(bytes: &[u8]) -> Result<Screen> {
+    find_screens(bytes)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no node declares a screen"))
+}
+
+/// Every screen, in the robot's element order, including named glTF nodes.
+/// A robot without screens returns an empty list.
+pub fn find_screens(bytes: &[u8]) -> Result<Vec<Screen>> {
     let gltf = glb_json_chunk(bytes)?;
     let nodes = gltf
         .get("nodes")
@@ -291,27 +301,35 @@ pub fn find_screen(bytes: &[u8]) -> Result<Screen> {
             continue;
         };
         for child in children.iter().filter_map(Json::as_u64) {
-            parent[child as usize] = index;
+            if let Some(parent) = parent.get_mut(child as usize) {
+                *parent = index;
+            }
         }
     }
 
-    let (index, data) = nodes
+    nodes
         .iter()
         .enumerate()
-        .find_map(|(index, node)| {
+        .filter_map(|(index, node)| {
             let data = node.pointer("/extensions/RobotData")?;
             (data.get("type")?.as_str()? == "screen").then_some((index, data))
         })
-        .ok_or_else(|| anyhow!("no node declares a screen"))?;
-
-    let number = |key: &str| data.get(key).and_then(Json::as_f64).map(|v| v as f32);
-    Ok(Screen {
-        node: index,
-        transform: world_transform(nodes, &parent, index),
-        width: number("width").ok_or_else(|| anyhow!("screen has no width"))?,
-        height: number("height").ok_or_else(|| anyhow!("screen has no height"))?,
-        resolution: number("resolution").unwrap_or(1080.0),
-    })
+        .map(|(index, data)| {
+            let number = |key: &str| data.get(key).and_then(Json::as_f64).map(|v| v as f32);
+            Ok(Screen {
+                element: data
+                    .get("id")
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| anyhow!("screen has no element id"))?
+                    .to_string(),
+                node: index,
+                transform: world_transform(nodes, &parent, index),
+                width: number("width").ok_or_else(|| anyhow!("screen has no width"))?,
+                height: number("height").ok_or_else(|| anyhow!("screen has no height"))?,
+                resolution: number("resolution").unwrap_or(1080.0),
+            })
+        })
+        .collect()
 }
 
 /// A glTF node's own transform, given either way the format allows.
@@ -384,6 +402,33 @@ mod tests {
         bytes.extend_from_slice(b"JSON");
         bytes.extend_from_slice(&chunk);
         bytes
+    }
+
+    #[test]
+    fn all_screens_keep_element_order_and_default_pixel_density() {
+        let bytes = glb(serde_json::json!({
+            "nodes": [
+                { "children": [1, 2], "translation": [1, 2, 3] },
+                { "name": "Named screen", "extensions": { "RobotData": {
+                    "id": "named", "type": "screen", "width": 0.25, "height": 0.5
+                } } },
+                { "extensions": { "RobotData": {
+                    "id": "unnamed", "type": "screen", "width": 0.4, "height": 0.2,
+                    "resolution": 100.0
+                } } }
+            ]
+        }));
+        let screens = find_screens(&bytes).unwrap();
+        assert_eq!(screens.len(), 2);
+        assert_eq!(screens[0].element, "named");
+        assert_eq!(screens[0].texture_size(), (270, 540));
+        assert_eq!(screens[1].element, "unnamed");
+        assert_eq!(screens[1].texture_size(), (40, 20));
+        assert_eq!(screens[0].transform.translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(find_screen(&bytes).unwrap().element, "named");
+        assert!(find_screens(&glb(serde_json::json!({ "nodes": [] })))
+            .unwrap()
+            .is_empty());
     }
 
     /// A joint's authored colour names its hue; an alpha in it does not fade

@@ -364,8 +364,11 @@ to primary drags and the host's non-primary `controlPress` events.
   animatable that moves it (the `joint` a joint control names), its limits,
   and how it mimics another. It also carries `elements`, each element's id
   with the name its author gave it (`base_link`), so a host that knows a link
-  by name can find its id, and `issues`, what its GLB had that a repair
-  fixes. `scene.robots` keeps what each event said: a
+  by name can find its id, and `screens` in element order, each screen's
+  element id with its pixel `width` and `height` (metres times resolution,
+  1080 pixels per metre by default). A robot with no screens reports an empty
+  list. `issues` says what its GLB had that a repair fixes.
+  `scene.robots` keeps what each event said: a
   robot's event can come before a page has set its handler. `load`'s promise
   resolves from it.
 - **`ready`**: a robot showing in its `instance` has been drawn as it will
@@ -459,10 +462,18 @@ arora-visuals = { path = "/absolute/path/to/arora-visuals/crates/arora-visuals" 
 
 A `screen` in `RobotData` is `{width, height, resolution}` with no geometry — a
 declaration. **This crate owns the surface; whatever draws the content owns the
-pixels.** `mount_screen` sizes the texture from the screen's own metres and
-pixels-per-metre, builds the quad under the screen's glTF node, and hands back
-the `Handle<Image>`. Anything that can render into a Bevy image can fill it,
-and a screen nobody fills stays blank rather than failing.
+pixels.** Every robot load retains its screen declarations. Once an instance's
+element nodes are indexed, the scene builds one quad and drawn-target image
+per screen, named or unnamed, keyed by the host's instance id and element id.
+A swap rebuilds the surfaces for the replacement robot; an unload releases
+the quads and their owned images, meshes and materials.
+
+A Rust host reads the current targets through `screens::Screens`.
+`mount_screen` remains a native compatibility seam: before startup it reserves
+the first screen's target, and the same runtime system attaches it to the
+first matching instance. Other screens and copies get independent targets.
+The returned handle belongs to that load; a host following later swaps reads
+the current target from `Screens`.
 
 The quad is parented to the node rather than placed at the world position that
 node resolves to: a screen is bolted to a robot that moves, so parenting means
@@ -494,14 +505,15 @@ Three rules hold the model together:
 
 ## Known gaps
 
-- **Nothing fills the screen yet.** The Vizij face renderer is not on
-  `arora-visuals`, so `mount_screen` hands back a texture no one writes. The
-  seam works; the content does not arrive through it yet.
-- **The native tool's screen and joint mounts read the GLB up front.**
-  `mount_screen` and `mount_joint` read it from disk before the app runs, so
-  they describe the robot the tool started with, not one swapped in later. The
-  browser package uses neither: its joint controls come from the robot being
-  shown.
+- **The screen starts blank.** Runtime loads create the surfaces and the
+  browser's `loaded` event reports them, but the browser API exposes no
+  content-writing call yet. A Rust host can render into a current target
+  obtained from `screens::Screens`; an untouched target starts in the theme's
+  palette ground colour.
+- **The native tool's joint mount reads the GLB up front.** `mount_joint`
+  describes the robot the tool started with, not one swapped in later. The
+  browser package does not use it: its joint controls come from the robot
+  being shown.
 - **Morph targets are not bound.** A robot's declaration carries none, and a
   morph animatable writes nothing.
 
