@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use arora_visuals::instance::{ElementNode, EntityInstance, InstanceElements, InstanceSystems};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureFormat, TextureUsages};
 use serde::Serialize;
 
 use crate::robot::Screen;
@@ -51,6 +51,102 @@ pub struct ScreenSurface {
 #[derive(Resource, Default)]
 pub struct Screens(pub HashMap<(String, String), ScreenSurface>);
 
+/// An RGBA image supplied by a host. Dimensions may differ from the screen;
+/// the quad stretches the image without changing its physical dimensions.
+#[derive(Debug)]
+pub struct ScreenImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl ScreenImage {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, String> {
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if width == 0 || height == 0 || bytes != Some(rgba.len()) {
+            return Err(
+                "a screen image needs nonzero dimensions and exactly width × height × 4 RGBA bytes"
+                    .into(),
+            );
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Host image changes, applied after current screen surfaces are derived.
+#[derive(Debug)]
+pub enum ScreenImageRequest {
+    Set(String, String, ScreenImage),
+    Clear(String, String),
+    /// Keeps page calls ordered around an explicit unload in the same frame.
+    Forget(String),
+}
+
+/// Supplied images belong to a logical instance and element, independently
+/// of a model's current quad and drawn target. A swap keeps these handles.
+#[derive(Resource, Default)]
+pub struct ScreenImages {
+    pub requests: Vec<ScreenImageRequest>,
+    supplied: HashMap<(String, String), Handle<Image>>,
+    retired: Vec<Handle<Image>>,
+}
+
+impl ScreenImages {
+    /// An explicit unload drops page content; replacing a model does not.
+    pub fn forget_instance(&mut self, instance: &str) {
+        self.supplied.retain(|(id, _), image| {
+            if id == instance {
+                self.retired.push(image.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// The page's image, if one is held for this logical screen.
+    pub fn supplied(&self, instance: &str, element: &str) -> Option<&Handle<Image>> {
+        self.supplied
+            .get(&(instance.to_string(), element.to_string()))
+    }
+
+    /// State confirmed by a current surface, rather than a queued page call.
+    pub fn state(&self, screens: &Screens, instance: &str, element: &str) -> Option<ScreenState> {
+        screens
+            .0
+            .contains_key(&(instance.to_string(), element.to_string()))
+            .then(|| ScreenState {
+                source: if self.supplied(instance, element).is_some() {
+                    ScreenSource::Image
+                } else {
+                    ScreenSource::None
+                },
+                face: None,
+            })
+    }
+}
+
+/// What currently supplies a screen's pixels. A mounted renderer may add its
+/// own confirmed source when no page image is held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScreenSource {
+    Image,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScreenState {
+    pub source: ScreenSource,
+    pub face: Option<String>,
+}
+
 /// Targets reserved by the native seam before the first instance is indexed.
 /// Only the first matching surface takes a reservation; other copies still
 /// get independent targets.
@@ -63,7 +159,13 @@ impl Plugin for ScreensPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Screens>()
             .init_resource::<ReservedTargets>()
-            .add_systems(Update, sync_screens.in_set(InstanceSystems::Derive));
+            .init_resource::<ScreenImages>()
+            .add_systems(
+                Update,
+                (sync_screens, apply_screen_images)
+                    .chain()
+                    .in_set(InstanceSystems::Derive),
+            );
     }
 }
 
@@ -230,6 +332,92 @@ fn sync_screens(
             false
         }
     });
+}
+
+/// Mutating the original material also updates a ghost's derived material;
+/// no material component is replaced on its quad.
+fn apply_screen_images(
+    screens: Res<Screens>,
+    roots: Query<&RobotAsset>,
+    mut supplied: ResMut<ScreenImages>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for request in std::mem::take(&mut supplied.requests) {
+        let (instance, element, image) = match request {
+            ScreenImageRequest::Forget(instance) => {
+                supplied.forget_instance(&instance);
+                continue;
+            }
+            ScreenImageRequest::Set(instance, element, image) => (instance, element, Some(image)),
+            ScreenImageRequest::Clear(instance, element) => (instance, element, None),
+        };
+        let key = (instance, element);
+        if !screens.0.contains_key(&key) {
+            log::warn!(
+                "screen image ignored: no screen {} in instance {}",
+                key.1,
+                key.0
+            );
+            continue;
+        }
+        if let Some(image) = image {
+            let held = supplied
+                .supplied
+                .get(&key)
+                .filter(|handle| images.contains(*handle))
+                .cloned();
+            if let Some(handle) = held {
+                let mut existing = images
+                    .get_mut(&handle)
+                    .expect("the supplied asset is present");
+                existing.resize(Extent3d {
+                    width: image.width,
+                    height: image.height,
+                    depth_or_array_layers: 1,
+                });
+                // GPU extraction takes the CPU buffer, so rebuild it even
+                // when the previous upload left data=None.
+                existing.data = Some(image.rgba);
+            } else {
+                let mut asset = Image::new_target_texture(
+                    image.width,
+                    image.height,
+                    TextureFormat::Rgba8UnormSrgb,
+                    None,
+                );
+                asset.texture_descriptor.usage |= TextureUsages::COPY_DST;
+                asset.data = Some(image.rgba);
+                supplied.supplied.insert(key, images.add(asset));
+            }
+        } else if let Some(image) = supplied.supplied.remove(&key) {
+            supplied.retired.push(image);
+        }
+    }
+    let live: HashSet<_> = roots.iter().map(|asset| asset.instance.as_str()).collect();
+    let gone: Vec<_> = supplied
+        .supplied
+        .keys()
+        .filter(|(id, _)| !live.contains(id.as_str()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for instance in gone {
+        supplied.forget_instance(&instance);
+    }
+    for image in std::mem::take(&mut supplied.retired) {
+        images.remove(image.id());
+    }
+    for (key, surface) in &screens.0 {
+        let desired = supplied.supplied.get(key).unwrap_or(&surface.target);
+        if let Some(material) = materials.get(&surface.material) {
+            if material.base_color_texture.as_ref() != Some(desired) {
+                materials
+                    .get_mut(&surface.material)
+                    .unwrap()
+                    .base_color_texture = Some(desired.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -456,6 +644,352 @@ mod tests {
                 { "element": "named", "width": 270, "height": 540 },
                 { "element": "unnamed", "width": 40, "height": 20 }
             ])
+        );
+    }
+    fn set_image(app: &mut App, instance: &str, element: &str, width: u32, height: u32, byte: u8) {
+        app.world_mut()
+            .resource_mut::<ScreenImages>()
+            .requests
+            .push(ScreenImageRequest::Set(
+                instance.into(),
+                element.into(),
+                ScreenImage::new(width, height, vec![byte; (width * height * 4) as usize]).unwrap(),
+            ));
+    }
+
+    fn state(app: &App, instance: &str, element: &str) -> Option<ScreenState> {
+        app.world().resource::<ScreenImages>().state(
+            app.world().resource::<Screens>(),
+            instance,
+            element,
+        )
+    }
+
+    #[test]
+    fn supplied_pixels_replace_after_gpu_extraction_and_resize_in_place() {
+        let mut app = app();
+        robot(&mut app, "a", 0.25);
+        app.update();
+        assert_eq!(
+            state(&app, "a", "named").unwrap().source,
+            ScreenSource::None
+        );
+        set_image(&mut app, "a", "named", 2, 3, 40);
+        app.update();
+        let image = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        let screen = surface(&app, "a", "named");
+        assert_ne!(
+            image, screen.target,
+            "the drawn renderer target is independent"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&screen.material)
+                .unwrap()
+                .base_color_texture,
+            Some(image.clone())
+        );
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap()
+            .data = None;
+        set_image(&mut app, "a", "named", 3, 1, 201);
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<ScreenImages>()
+                .supplied("a", "named"),
+            Some(&image)
+        );
+        let images = app.world().resource::<Assets<Image>>();
+        let asset = images.get(&image).unwrap();
+        assert_eq!((asset.width(), asset.height()), (3, 1));
+        assert_eq!(asset.data.as_ref().unwrap().as_slice(), &[201; 12]);
+        assert_eq!(
+            serde_json::to_value(state(&app, "a", "named")).unwrap(),
+            json!({"source":"image","face":null})
+        );
+        assert_eq!(
+            state(&app, "a", "unnamed").unwrap().source,
+            ScreenSource::None
+        );
+    }
+
+    #[test]
+    fn clearing_supplied_pixels_restores_the_drawn_target_and_releases_the_image() {
+        let mut app = app();
+        robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 1, 1, 20);
+        app.update();
+        let image = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        app.world_mut()
+            .resource_mut::<ScreenImages>()
+            .requests
+            .push(ScreenImageRequest::Clear("a".into(), "named".into()));
+        app.update();
+        let screen = surface(&app, "a", "named");
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&screen.material)
+                .unwrap()
+                .base_color_texture,
+            Some(screen.target)
+        );
+        assert!(app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&image)
+            .is_none());
+        assert_eq!(
+            state(&app, "a", "named").unwrap().source,
+            ScreenSource::None
+        );
+    }
+
+    #[test]
+    fn supplied_pixels_survive_a_model_swap_with_a_new_drawn_target() {
+        let mut app = app();
+        let old = robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 1, 1, 20);
+        app.update();
+        let image = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        let target = surface(&app, "a", "named").target;
+        app.world_mut().entity_mut(old).despawn();
+        robot(&mut app, "a", 0.5);
+        app.update();
+        let screen = surface(&app, "a", "named");
+        assert_ne!(screen.target, target);
+        assert_eq!(
+            app.world()
+                .resource::<ScreenImages>()
+                .supplied("a", "named"),
+            Some(&image)
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&screen.material)
+                .unwrap()
+                .base_color_texture,
+            Some(image)
+        );
+        assert_eq!(
+            state(&app, "a", "named").unwrap().source,
+            ScreenSource::Image
+        );
+    }
+
+    #[test]
+    fn an_unloaded_instance_releases_supplied_pixels_and_has_no_screen_state() {
+        let mut app = app();
+        let root = robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 1, 1, 20);
+        app.update();
+        app.world_mut().entity_mut(root).despawn();
+        app.update();
+        assert!(app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .is_none());
+        assert_eq!(state(&app, "a", "named"), None);
+        assert!(app.world().resource::<Assets<Image>>().is_empty());
+    }
+
+    #[test]
+    fn explicit_unload_then_load_in_one_frame_forgets_the_old_pixels() {
+        let mut app = app();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<WorldAsset>()
+            .init_resource::<crate::robots::RobotRequests>()
+            .init_resource::<crate::robots::RobotOutcomes>()
+            .init_resource::<arora_visuals::select::Selections>()
+            .init_resource::<crate::ghosts::GhostedInstances>()
+            .init_resource::<crate::values::ValueWrites>()
+            .init_resource::<crate::controls::ControlCommands>()
+            .init_resource::<crate::controls::Controls>()
+            .add_systems(PreUpdate, crate::robots::take_requests);
+        robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 1, 1, 20);
+        app.update();
+        let image = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        let load = RobotLoad::read("a".into(), None, "new.glb".into(), &glb(0.5)).unwrap();
+        app.world_mut()
+            .resource_mut::<crate::robots::RobotRequests>()
+            .robots
+            .extend([
+                crate::robots::RobotRequest::Unload("a".into()),
+                crate::robots::RobotRequest::Load(load),
+            ]);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .is_none());
+        assert!(app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&image)
+            .is_none());
+    }
+
+    #[test]
+    fn page_image_actions_keep_their_order_around_an_explicit_unload() {
+        let mut app = app();
+        robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 1, 1, 20);
+        app.world_mut()
+            .resource_mut::<ScreenImages>()
+            .requests
+            .push(ScreenImageRequest::Forget("a".into()));
+        app.update();
+        assert_eq!(
+            state(&app, "a", "named").unwrap().source,
+            ScreenSource::None
+        );
+        app.world_mut()
+            .resource_mut::<ScreenImages>()
+            .requests
+            .push(ScreenImageRequest::Forget("a".into()));
+        set_image(&mut app, "a", "named", 1, 1, 80);
+        app.update();
+        assert_eq!(
+            state(&app, "a", "named").unwrap().source,
+            ScreenSource::Image
+        );
+    }
+
+    #[test]
+    fn unknown_screen_images_are_ignored_and_invalid_bytes_are_refused() {
+        let mut app = app();
+        robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "missing", "named", 1, 1, 20);
+        set_image(&mut app, "a", "missing", 1, 1, 20);
+        app.update();
+        assert!(app.world().resource::<ScreenImages>().supplied.is_empty());
+        assert_eq!(state(&app, "a", "missing"), None);
+        assert_eq!(state(&app, "missing", "named"), None);
+        assert!(ScreenImage::new(1, 2, vec![0; 4]).is_err());
+        assert!(ScreenImage::new(0, 1, vec![]).is_err());
+        assert!(ScreenImage::new(u32::MAX, u32::MAX, vec![]).is_err());
+    }
+
+    #[test]
+    fn supplied_images_reach_the_ghosts_original_material_with_its_style() {
+        use arora_visuals::ghost::{
+            Ghost, GhostDepth, GhostMaterial, GhostOf, GhostPlugin, GhostStyle,
+        };
+        let mut app = app();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<StandardMaterial>()
+            .add_plugins(GhostPlugin);
+        let root = robot(&mut app, "a", 0.25);
+        app.world_mut().entity_mut(root).insert((
+            Ghost,
+            GhostStyle {
+                opacity: 0.3,
+                depth: GhostDepth::Tested,
+                ..default()
+            },
+        ));
+        app.update();
+        set_image(&mut app, "a", "named", 2, 1, 20);
+        app.update();
+        let screen = surface(&app, "a", "named");
+        let ghost_of = app
+            .world()
+            .get::<GhostOf>(screen.quad)
+            .expect("the actual descendant was ghosted");
+        assert_eq!(ghost_of.original, screen.material);
+        assert!(app
+            .world()
+            .get::<MeshMaterial3d<StandardMaterial>>(screen.quad)
+            .is_none());
+        let ghost_handle = app
+            .world()
+            .get::<MeshMaterial3d<GhostMaterial>>(screen.quad)
+            .unwrap()
+            .0
+            .clone();
+        let ghost = app
+            .world()
+            .resource::<Assets<GhostMaterial>>()
+            .get(&ghost_handle)
+            .unwrap();
+        assert_eq!(
+            ghost.image.as_ref(),
+            app.world()
+                .resource::<ScreenImages>()
+                .supplied("a", "named")
+        );
+        assert_eq!(ghost.ghost.opacity, 0.3);
+        assert_eq!(ghost.depth, GhostDepth::Tested);
+        set_image(&mut app, "a", "named", 1, 2, 80);
+        app.update();
+        let ghost = app
+            .world()
+            .resource::<Assets<GhostMaterial>>()
+            .get(&ghost_handle)
+            .unwrap();
+        assert_eq!(
+            ghost.image.as_ref(),
+            app.world()
+                .resource::<ScreenImages>()
+                .supplied("a", "named")
+        );
+        app.world_mut()
+            .resource_mut::<ScreenImages>()
+            .requests
+            .push(ScreenImageRequest::Clear("a".into(), "named".into()));
+        app.update();
+        let ghost = app
+            .world()
+            .resource::<Assets<GhostMaterial>>()
+            .get(&ghost_handle)
+            .unwrap();
+        assert_eq!(
+            ghost.image.as_ref(),
+            Some(&screen.target),
+            "clearing reaches the real ghost material"
+        );
+        app.world_mut().entity_mut(root).remove::<Ghost>();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(screen.quad)
+                .unwrap()
+                .0,
+            screen.material
         );
     }
 }

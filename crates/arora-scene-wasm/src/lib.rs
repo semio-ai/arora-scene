@@ -103,6 +103,8 @@ enum Request {
     Area(Option<Rect>),
     CancelDrag,
     Modifiers(Modifiers),
+    // Screen image calls.
+    ScreenImage(arora_scene::screens::ScreenImageRequest),
 }
 
 /// What the floor shows of whatever has sunk below it, as JSON from the page.
@@ -196,6 +198,34 @@ pub fn unload(instance: String) {
         .lock()
         .unwrap()
         .push(Request::Robot(RobotRequest::Unload(instance)));
+    wake();
+}
+
+// Screen image calls.
+/// Supplies external RGBA pixels, stretched to an existing screen. A mounted
+/// renderer keeps its separate drawn target while these pixels are shown.
+#[wasm_bindgen]
+pub fn set_screen_image(
+    instance: String,
+    element: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Result<(), JsValue> {
+    let image = arora_scene::screens::ScreenImage::new(width, height, rgba).map_err(error)?;
+    REQUESTS.lock().unwrap().push(Request::ScreenImage(
+        arora_scene::screens::ScreenImageRequest::Set(instance, element, image),
+    ));
+    wake();
+    Ok(())
+}
+
+/// Restores the screen's drawn target.
+#[wasm_bindgen]
+pub fn clear_screen_image(instance: String, element: String) {
+    REQUESTS.lock().unwrap().push(Request::ScreenImage(
+        arora_scene::screens::ScreenImageRequest::Clear(instance, element),
+    ));
     wake();
 }
 
@@ -359,6 +389,7 @@ fn take_requests(
     mut below: ResMut<BelowFloor>,
     mut drags: ResMut<GizmoDrags>,
     mut modifiers: ResMut<Modifiers>,
+    mut screen_images: ResMut<arora_scene::screens::ScreenImages>,
     cameras: Query<Entity, With<arora_scene::OrbitCamera>>,
     mut commands: Commands,
 ) {
@@ -380,7 +411,17 @@ fn take_requests(
                     };
                 }
             }
-            Request::Robot(request) => requests.robots.push(request),
+            Request::Robot(request) => {
+                if let RobotRequest::Unload(instance) = &request {
+                    screen_images
+                        .requests
+                        .push(arora_scene::screens::ScreenImageRequest::Forget(
+                            instance.clone(),
+                        ));
+                }
+                requests.robots.push(request);
+            }
+            Request::ScreenImage(request) => screen_images.requests.push(request),
             Request::CancelDrag => drags.cancel_drag(),
             Request::Modifiers(held) => {
                 modifiers.set_if_neq(held);
@@ -574,7 +615,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_systems(First, take_requests)
     // Poses first, so a handler reading one in an event's handler reads
     // the frame the event is about.
-    .add_systems(Last, (keep_poses, emit_events).chain());
+    .add_systems(Last, (keep_poses, keep_screen_states, emit_events).chain());
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -909,6 +950,42 @@ pub fn element_pose(instance: &str, element: &str) -> JsValue {
             .borrow()
             .get(&(instance.to_string(), element.to_string()))
             .and_then(|pose| serde_json::to_string(pose).ok())
+            .and_then(|json| js_sys::JSON::parse(&json).ok())
+            .unwrap_or(JsValue::UNDEFINED)
+    })
+}
+
+// Direct screen-state reads, confirmed after screen derivation and image writes.
+type ScreenStates = std::collections::HashMap<(String, String), arora_scene::screens::ScreenState>;
+thread_local! {
+    static SCREEN_STATES: RefCell<ScreenStates> = RefCell::new(ScreenStates::new());
+}
+
+fn keep_screen_states(
+    screens: Res<arora_scene::screens::Screens>,
+    images: Res<arora_scene::screens::ScreenImages>,
+) {
+    let states = screens
+        .0
+        .keys()
+        .filter_map(|(instance, element)| {
+            images
+                .state(&screens, instance, element)
+                .map(|state| ((instance.clone(), element.clone()), state))
+        })
+        .collect();
+    SCREEN_STATES.with(|kept| *kept.borrow_mut() = states);
+}
+
+/// What a current screen showed in the last scene frame; undefined when no
+/// such screen exists. This never queues a scene request.
+#[wasm_bindgen]
+pub fn screen_state(instance: &str, element: &str) -> JsValue {
+    SCREEN_STATES.with(|states| {
+        states
+            .borrow()
+            .get(&(instance.to_string(), element.to_string()))
+            .and_then(|state| serde_json::to_string(state).ok())
             .and_then(|json| js_sys::JSON::parse(&json).ok())
             .unwrap_or(JsValue::UNDEFINED)
     })
@@ -1274,6 +1351,7 @@ mod tests {
                 .add_message::<RequestRedraw>()
                 .init_resource::<ButtonInput<MouseButton>>()
                 .init_resource::<RobotRequests>()
+                .init_resource::<arora_scene::screens::ScreenImages>()
                 .init_resource::<BelowFloor>()
                 .insert_resource(arora_scene::stage::Stage {
                     theme: default(),

@@ -11,6 +11,7 @@ import type {
   Repair,
   SceneEvent,
   SceneOptions,
+  ScreenState,
   ShownRobot,
 } from "./types";
 
@@ -24,6 +25,10 @@ interface Module {
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
   set_ghost: (instance: string, options: string) => void;
+  // Screen image calls.
+  set_screen_image: (instance: string, element: string, width: number, height: number, rgba: Uint8Array) => void;
+  clear_screen_image: (instance: string, element: string) => void;
+  screen_state: (instance: string, element: string) => ScreenState | undefined;
   frame: (instances: string[]) => void;
   set_theme: (theme: string) => void;
   set_environment: (environment: string) => void;
@@ -216,6 +221,13 @@ export interface SceneHandle {
    * a falling `opacity`.
    */
   setGhost(instance: string, ghost: GhostOptions | null): void;
+  /** Supplies external pixels, stretched to the screen, until cleared with
+   * null. Kept across a model swap; dropped on unload. A ghost stays ghosted.
+   * Unknown instances or elements are logged and ignored. */
+  setScreenImage(instance: string, element: string, image: ImageBitmap | ImageData | null): void;
+  /** Reads the last scene frame without queuing a request; undefined for an
+   * absent screen. Supplied images take precedence over mounted faces. */
+  screenState(instance: string, element: string): ScreenState | undefined;
   /**
    * Writes a value to the robot in `instance`.
    *
@@ -611,6 +623,29 @@ export async function start(
     },
     setGhost(id, ghost) {
       wasm.set_ghost(id, ghost ? JSON.stringify(ghost) : "");
+    },
+    // Screen image calls.
+    setScreenImage(id, element, image) {
+      if (image === null) {
+        wasm.clear_screen_image(id, element);
+        return;
+      }
+      let pixels: ImageData;
+      if (image instanceof ImageData) pixels = image;
+      else {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("a 2D canvas is required to read a screen image");
+        context.drawImage(image, 0, 0);
+        pixels = context.getImageData(0, 0, image.width, image.height);
+      }
+      wasm.set_screen_image(id, element, pixels.width, pixels.height,
+        new Uint8Array(pixels.data.buffer, pixels.data.byteOffset, pixels.data.byteLength));
+    },
+    screenState(id, element) {
+      return wasm.screen_state(id, element);
     },
     frame(ids = []) {
       wasm.frame(ids);
