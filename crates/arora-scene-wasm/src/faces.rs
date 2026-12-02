@@ -3,12 +3,15 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use arora_scene::robots::{RobotAsset, RobotRequestSystems};
+use arora_scene::robots::{Outcome, RobotAsset, RobotLoad, RobotOutcomes, RobotRequestSystems};
+use arora_scene::stage::{Palette, Stage};
 use arora_visuals::instance::{EntityInstance, InstanceIndex, InstanceSystems};
 use arora_visuals::meta::AssetMeta;
+use bevy::asset::AssetId;
 use bevy::camera::RenderTarget;
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use bevy::window::RequestRedraw;
 use vizij_face_layer::{FaceCommand, FaceEvent, FaceLayerPlugin, FaceLayerSystems, FaceValue};
 
@@ -84,6 +87,10 @@ pub(crate) enum FaceRequest {
 #[derive(Resource, Default)]
 pub(crate) struct FaceRequests(pub Vec<FaceRequest>);
 
+/// Refusals join robot outcomes after its earlier ordered requests settle.
+#[derive(Resource, Default)]
+pub(crate) struct RefusedRobotLoads(pub Vec<(RobotLoad, String)>);
+
 /// The screen-derived desired targets. Changes request another frame, so a
 /// target discovered after instance derivation reaches the next intake.
 #[derive(Resource, Default)]
@@ -157,6 +164,11 @@ pub(crate) fn on_target(face: &str, target: &Handle<Image>) -> bool {
     })
 }
 
+/// The host refreshes or culls desired targets before this intake, after
+/// its ordered robot requests have settled.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FaceRequestSystems;
+
 /// A mount adapter writes the complete desired-target map in this set, after
 /// the instance's screen surfaces have been derived.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -174,17 +186,37 @@ impl Plugin for FacesPlugin {
         .init_resource::<Namespace>()
         .init_resource::<Faces>()
         .init_resource::<FaceRequests>()
+        .init_resource::<RefusedRobotLoads>()
         .init_resource::<FaceTargets>()
         .init_resource::<FaceOutcomes>()
         .add_message::<RequestRedraw>()
         .configure_sets(Update, FaceTargetSystems.after(InstanceSystems::Derive))
-        .add_systems(PreUpdate, forward_requests.after(RobotRequestSystems))
+        .add_systems(
+            PreUpdate,
+            forward_requests
+                .in_set(FaceRequestSystems)
+                .after(RobotRequestSystems),
+        )
         .add_systems(Update, observe_layer.after(FaceLayerSystems))
+        .add_systems(Update, wake_for_pending_faces.after(observe_layer))
         .add_systems(Update, wake_for_targets.after(FaceTargetSystems));
     }
 }
 
 fn forward_requests(world: &mut World) {
+    let refused = std::mem::take(&mut world.resource_mut::<RefusedRobotLoads>().0);
+    if !refused.is_empty() {
+        world
+            .resource_mut::<RobotOutcomes>()
+            .0
+            .extend(refused.into_iter().map(|(load, error)| Outcome::Failed {
+                instance: load.asset.instance,
+                key: load.asset.key,
+                glb: load.asset.glb,
+                error,
+                issues: load.asset.issues,
+            }));
+    }
     let requests = std::mem::take(&mut world.resource_mut::<FaceRequests>().0);
     let mut reloaded = HashSet::new();
     for request in requests {
@@ -212,8 +244,16 @@ fn forward_requests(world: &mut World) {
                 world.write_message(FaceCommand::Load { face, glb });
             }
             FaceRequest::Unload(face) => {
-                if let Some(slot) = world.resource_mut::<Faces>().0.get_mut(&face) {
-                    slot.reserved = false;
+                let owned = {
+                    let mut faces = world.resource_mut::<Faces>();
+                    if let Some(slot) = faces.0.get_mut(&face) {
+                        slot.reserved = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if owned {
                     world.write_message(FaceCommand::Unload { face });
                 }
             }
@@ -324,6 +364,21 @@ fn observe_layer(
         })
         .collect();
     let actual = actual_faces(world);
+    let live_targets: HashSet<_> = actual
+        .values()
+        .filter(|face| face.indexed && face.active)
+        .filter_map(|face| face.target.as_ref().map(Handle::id))
+        .collect();
+    let retired = READS.with(|reads| {
+        reads
+            .borrow()
+            .values()
+            .filter(|read| read.indexed && read.active)
+            .filter_map(|read| read.target.as_ref().map(Handle::id))
+            .filter(|target| !live_targets.contains(target))
+            .collect::<HashSet<_>>()
+    });
+    blank_retired_targets(world, retired);
     READS.with(|reads| {
         let mut reads = reads.borrow_mut();
         reads.retain(|face, _| actual.contains_key(face));
@@ -392,6 +447,64 @@ fn observe_layer(
     world.resource_mut::<FaceOutcomes>().0.extend(settled);
 }
 
+/// A camera stopping does not erase what it last rendered. Restore the
+/// screen's blank pixels once, without reading face pixels back from the GPU.
+fn blank_retired_targets(world: &mut World, targets: HashSet<AssetId<Image>>) {
+    if targets.is_empty() {
+        return;
+    }
+    let palette = world.get_resource::<Palette>().copied().unwrap_or_default();
+    let theme = world
+        .get_resource::<Stage>()
+        .map(|stage| stage.theme)
+        .unwrap_or_default();
+    let pixel = palette.look(theme).ground.to_srgba().to_u8_array();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    for target in targets {
+        let Some(mut image) = images.get_mut(target) else {
+            continue;
+        };
+        if image.texture_descriptor.format != TextureFormat::Rgba8UnormSrgb {
+            log::warn!("cannot reset a face target with a non-screen texture format");
+            continue;
+        }
+        let size = image.texture_descriptor.size;
+        let Some(bytes) = (size.width as usize)
+            .checked_mul(size.height as usize)
+            .and_then(|pixels| pixels.checked_mul(size.depth_or_array_layers as usize))
+            .and_then(|pixels| pixels.checked_mul(4))
+        else {
+            log::warn!("cannot reset a face target with an invalid texture size");
+            continue;
+        };
+        // Extraction takes Image::data on upload. Recreate the blank data;
+        // merely touching an uploaded asset with data=None uploads nothing.
+        let mut blank = Vec::new();
+        if blank.try_reserve_exact(bytes).is_err() {
+            log::warn!("could not allocate blank pixels for a face target");
+            continue;
+        }
+        blank.resize(bytes, 0);
+        for rgba in blank.chunks_exact_mut(4) {
+            rgba.copy_from_slice(&pixel);
+        }
+        image.data = Some(blank);
+    }
+}
+
+/// Asset loading can finish between reactive frames. Keep asking while an
+/// actual producer load is pending; indexing ends this obligation and does
+/// not claim that the GPU has drawn it.
+fn wake_for_pending_faces(faces: Res<Faces>, mut redraw: MessageWriter<RequestRedraw>) {
+    if faces.0.values().any(|slot| {
+        slot.attempts
+            .iter()
+            .any(|attempt| attempt.sent && attempt.result.is_none())
+    }) {
+        redraw.write(RequestRedraw);
+    }
+}
+
 fn wake_for_targets(
     targets: Res<FaceTargets>,
     mut previous: Local<HashMap<String, Handle<Image>>>,
@@ -408,8 +521,7 @@ mod tests {
     use super::*;
     use bevy::asset::io::memory::{Dir, MemoryAssetReader};
     use bevy::asset::io::AssetSourceBuilder;
-    use bevy::asset::AssetMetaCheck;
-    use bevy::render::render_resource::TextureFormat;
+    use bevy::asset::{AssetApp, AssetMetaCheck};
     use serde_json::json;
 
     fn app() -> App {
@@ -541,8 +653,26 @@ mod tests {
             app.world().get::<Transform>(shape).unwrap().translation.x,
             0.3
         );
+        assert!(app.world().resource::<FaceOutcomes>().0.iter().any(|outcome| {
+            matches!(outcome, FaceOutcome::Loaded { face, animatables }
+                if face == "face" && animatables.iter().any(|(id, name)| id == "slide" && name == "Slide"))
+        }));
+        app.world_mut().write_message(FaceCommand::SetValue {
+            face: "face".into(),
+            target: "shape".into(),
+            feature: Some("translation".into()),
+            value: FaceValue::Triple([0.1, 0.2, 0.3]),
+        });
         app.update();
         assert_eq!(value("face", "slide", None), Some(FaceValue::Scalar(0.3)));
+        assert_eq!(
+            value("face", "shape", Some("translation")),
+            Some(FaceValue::Triple([0.1, 0.2, 0.3])),
+        );
+        assert_eq!(
+            app.world().get::<Transform>(shape).unwrap().translation,
+            Vec3::new(0.1, 0.2, 0.3),
+        );
     }
 
     #[test]
@@ -630,6 +760,106 @@ mod tests {
             FaceOutcome::Loaded {face: first, ..},
             FaceOutcome::Failed {face: second, error},
         ] if first == "face" && second == "face" && error == "a later request was refused"));
+    }
+
+    #[test]
+    fn losing_a_face_uploads_blank_pixels_once_after_gpu_data_was_taken() {
+        let mut app = app();
+        let image = target(&mut app);
+        app.world_mut()
+            .resource_mut::<FaceTargets>()
+            .0
+            .insert("face".into(), image.clone());
+        load(&mut app, "face");
+        wait_loaded(&mut app, "face");
+        // This is what GPU image extraction does to an uploaded main-world image.
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap()
+            .data = None;
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .unwrap()
+                .data
+                .is_none(),
+            "a live face is not cleared each frame"
+        );
+        app.world_mut()
+            .resource_mut::<FaceRequests>()
+            .0
+            .push(FaceRequest::Unload("face".into()));
+        app.update();
+        let expected = Palette::default()
+            .look(default())
+            .ground
+            .to_srgba()
+            .to_u8_array();
+        let images = app.world().resource::<Assets<Image>>();
+        let data = images.get(&image).unwrap().data.as_ref().unwrap();
+        assert_eq!(data.len(), 120 * 80 * 4);
+        assert!(data
+            .chunks_exact(4)
+            .all(|pixel| pixel == expected.as_slice()));
+        // A subsequent upload consumes this clear too; no face remains to retire.
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap()
+            .data = None;
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .unwrap()
+                .data
+                .is_none(),
+            "the one-off clear is not repeated"
+        );
+    }
+
+    #[test]
+    fn a_live_replacement_target_is_not_cleared() {
+        let mut app = app();
+        let image = target(&mut app);
+        app.world_mut()
+            .resource_mut::<FaceTargets>()
+            .0
+            .insert("first".into(), image.clone());
+        load(&mut app, "first");
+        load(&mut app, "second");
+        wait_loaded(&mut app, "first");
+        wait_loaded(&mut app, "second");
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap()
+            .data = None;
+        {
+            let mut targets = app.world_mut().resource_mut::<FaceTargets>();
+            targets.0.remove("first");
+            targets.0.insert("second".into(), image.clone());
+        }
+        app.world_mut()
+            .resource_mut::<FaceRequests>()
+            .0
+            .push(FaceRequest::Unload("first".into()));
+        app.update();
+        assert!(on_target("second", &image));
+        assert!(!on_target("first", &image));
+        assert!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .unwrap()
+                .data
+                .is_none(),
+            "another actual active owner retains the image"
+        );
     }
 
     #[derive(Resource)]
