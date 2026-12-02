@@ -24,6 +24,7 @@ pub mod controls;
 pub mod ghosts;
 pub mod instance;
 pub mod joints;
+pub mod mounts;
 pub mod ready;
 pub mod redraw;
 pub mod robot;
@@ -191,6 +192,7 @@ impl Plugin for ScenePlugin {
             controls::ControlsPlugin,
             ready::ReadyPlugin,
             screens::ScreensPlugin,
+            mounts::MountsPlugin,
         ))
         .add_plugins(hide_ghosted_controls)
         .init_resource::<WashChoice>()

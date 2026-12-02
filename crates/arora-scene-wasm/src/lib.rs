@@ -26,7 +26,9 @@ use arora_scene::controls::{
 };
 use arora_scene::controls::{Pose, ScenePose};
 use arora_scene::redraw::RedrawOnChangePlugin;
-use arora_scene::robots::{Outcome, Repair, RobotLoad, RobotRequest, RobotRequests};
+use arora_scene::robots::{
+    Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
+};
 use arora_scene::stage::{BelowFloor, Environment, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{SceneOptions, ScenePlugin};
@@ -102,7 +104,7 @@ impl Served {
 static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 
 enum Request {
-    Robot(RobotRequest),
+    Robot(Box<RobotRequest>),
     Frame(Vec<String>),
     Theme(Theme),
     Environment(Environment),
@@ -193,7 +195,7 @@ pub fn load(instance: String, glb: Vec<u8>, options: String) -> Result<(), JsVal
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Load(load)));
+        .push(Request::Robot(Box::new(RobotRequest::Load(load))));
     wake();
     Ok(())
 }
@@ -205,7 +207,7 @@ pub fn unload(instance: String) {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Unload(instance)));
+        .push(Request::Robot(Box::new(RobotRequest::Unload(instance))));
     wake();
 }
 
@@ -246,7 +248,7 @@ pub fn set_pose(instance: String, pose: String) -> Result<(), JsValue> {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Pose(instance, pose)));
+        .push(Request::Robot(Box::new(RobotRequest::Pose(instance, pose))));
     wake();
     Ok(())
 }
@@ -260,7 +262,9 @@ pub fn set_selection(instance: String, elements: Vec<String>) {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Select(instance, elements)));
+        .push(Request::Robot(Box::new(RobotRequest::Select(
+            instance, elements,
+        ))));
     wake();
 }
 
@@ -285,7 +289,49 @@ pub fn set_ghost(instance: String, options: String) -> Result<(), JsValue> {
     REQUESTS
         .lock()
         .unwrap()
-        .push(Request::Robot(RobotRequest::Ghost(instance, style)));
+        .push(Request::Robot(Box::new(RobotRequest::Ghost(
+            instance, style,
+        ))));
+    wake();
+    Ok(())
+}
+
+/// The two public mount shapes, read without an extra tag in the page's JSON.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum MountOptions {
+    Face { element: String, face: String },
+    Instance { element: String, instance: String },
+}
+
+impl From<MountOptions> for Mount {
+    fn from(mount: MountOptions) -> Self {
+        match mount {
+            MountOptions::Face { element, face } => Self {
+                element,
+                of: MountOf::Face(face),
+            },
+            MountOptions::Instance { element, instance } => Self {
+                element,
+                of: MountOf::Instance(instance),
+            },
+        }
+    }
+}
+
+/// Sets an instance's mounts once, with the list as JSON. A face may be
+/// loaded before or after the parent. Kept across a swap, dropped on unload;
+/// mounting another instance is accepted as input but logged and ignored.
+#[wasm_bindgen]
+pub fn set_mounts(instance: String, mounts: String) -> Result<(), JsValue> {
+    let mounts: Vec<MountOptions> = serde_json::from_str(&mounts).map_err(error)?;
+    REQUESTS
+        .lock()
+        .unwrap()
+        .push(Request::Robot(Box::new(RobotRequest::Mounts(
+            instance,
+            mounts.into_iter().map(Mount::from).collect(),
+        ))));
     wake();
     Ok(())
 }
@@ -430,14 +476,14 @@ fn take_requests(
                 }
             }
             Request::Robot(request) => {
-                if let RobotRequest::Unload(instance) = &request {
+                if let RobotRequest::Unload(instance) = request.as_ref() {
                     screen_images
                         .requests
                         .push(arora_scene::screens::ScreenImageRequest::Forget(
                             instance.clone(),
                         ));
                 }
-                requests.robots.push(request);
+                requests.robots.push(*request);
             }
             Request::ScreenImage(request) => screen_images.requests.push(request),
             Request::CancelDrag => drags.cancel_drag(),
@@ -1414,6 +1460,32 @@ fn emit_pointer_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mount_json_accepts_both_contract_shapes_without_changing_ids() {
+        let mounts: Vec<MountOptions> = serde_json::from_str(
+            r#"[{"element":"display","face":"face@parent@target"},{"element":"tool","instance":"child"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            mounts.into_iter().map(Mount::from).collect::<Vec<_>>(),
+            vec![
+                Mount {
+                    element: "display".into(),
+                    of: MountOf::Face("face@parent@target".into())
+                },
+                Mount {
+                    element: "tool".into(),
+                    of: MountOf::Instance("child".into())
+                },
+            ]
+        );
+        assert!(serde_json::from_str::<Vec<MountOptions>>(
+            r#"[{"element":"display","face":"f","instance":"other"}]"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<Vec<MountOptions>>(r#"[{"element":"display"}]"#).is_err());
+    }
 
     #[test]
     fn scene_ready_serializes_the_renderer_state() {

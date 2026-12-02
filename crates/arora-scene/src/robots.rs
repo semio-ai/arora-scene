@@ -172,6 +172,22 @@ impl RobotLoad {
     }
 }
 
+/// What occupies an element of an instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MountOf {
+    /// A face, loaded independently by the host.
+    Face(String),
+    /// Another instance. Recorded by the public input but not yet supported.
+    Instance(String),
+}
+
+/// One element's content, set once for the lifetime of its instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    pub element: String,
+    pub of: MountOf,
+}
+
 /// One thing a host asks of an instance's robot.
 #[derive(Clone)]
 pub enum RobotRequest {
@@ -188,6 +204,9 @@ pub enum RobotRequest {
     /// Draw an instance's robot as a ghost in this style, or solid for none.
     /// Kept, by the instance, across a swap; dropped with it on an unload.
     Ghost(String, Option<arora_visuals::ghost::GhostStyle>),
+    /// Set an instance's mounts once. Kept across a swap, dropped on unload;
+    /// a list may arrive before either the parent or the face has loaded.
+    Mounts(String, Vec<Mount>),
 }
 
 /// What a host asks of the scene's robots, taken at the start of each frame.
@@ -303,6 +322,7 @@ pub(crate) fn take_requests(
     mut selections: ResMut<Selections>,
     mut ghosted: ResMut<crate::ghosts::GhostedInstances>,
     mut screen_images: Option<ResMut<crate::screens::ScreenImages>>,
+    mut mounts: ResMut<crate::mounts::Mounts>,
     mut writes: ResMut<ValueWrites>,
     mut controls: ResMut<ControlCommands>,
     placed: Res<crate::controls::Controls>,
@@ -326,6 +346,7 @@ pub(crate) fn take_requests(
                 if let Some(images) = screen_images.as_deref_mut() {
                     images.forget_instance(&instance);
                 }
+                mounts.forget(&instance);
                 ghosted.0.remove(&instance);
                 if selections.0.contains_key(&instance) {
                     selections.0.remove(&instance);
@@ -396,6 +417,7 @@ pub(crate) fn take_requests(
                     ghosted.0.remove(&instance);
                 }
             },
+            RobotRequest::Mounts(instance, list) => mounts.set_once(instance, list),
             RobotRequest::Select(instance, elements) => {
                 if elements.is_empty() {
                     selections.0.remove(&instance);
@@ -639,6 +661,7 @@ mod tests {
             .init_asset::<WorldAsset>()
             .init_resource::<RobotRequests>()
             .init_resource::<crate::ghosts::GhostedInstances>()
+            .init_resource::<crate::mounts::Mounts>()
             .init_resource::<RobotOutcomes>()
             .init_resource::<Selections>()
             .init_resource::<ValueWrites>()

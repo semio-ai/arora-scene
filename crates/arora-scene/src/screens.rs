@@ -871,6 +871,7 @@ mod tests {
         app.add_plugins(AssetPlugin::default())
             .init_asset::<WorldAsset>()
             .init_resource::<crate::robots::RobotRequests>()
+            .init_resource::<crate::mounts::Mounts>()
             .init_resource::<crate::robots::RobotOutcomes>()
             .init_resource::<arora_visuals::select::Selections>()
             .init_resource::<crate::ghosts::GhostedInstances>()

@@ -562,3 +562,8 @@ export interface GhostOptions {
    */
   depth?: "overEverything" | "tested";
 }
+
+/** Content assigned once to an element of an instance, retained across swaps. */
+export type Mount =
+  | { element: string; face: string }
+  | { element: string; instance: string };

@@ -7,6 +7,7 @@ import type {
   GhostOptions,
   Issue,
   Modifiers,
+  Mount,
   Pose,
   Repair,
   SceneEvent,
@@ -29,6 +30,7 @@ interface Module {
   set_screen_image: (instance: string, element: string, width: number, height: number, rgba: Uint8Array) => void;
   clear_screen_image: (instance: string, element: string) => void;
   screen_state: (instance: string, element: string) => ScreenState | undefined;
+  set_mounts: (instance: string, mounts: string) => void;
   frame: (instances: string[]) => void;
   set_inertia: (on: boolean) => void;
   set_theme: (theme: string) => void;
@@ -229,6 +231,12 @@ export interface SceneHandle {
   /** Reads the last scene frame without queuing a request; undefined for an
    * absent screen. Supplied images take precedence over mounted faces. */
   screenState(instance: string, element: string): ScreenState | undefined;
+  /**
+   * Sets mounts once for this instance. Face mounts wait for both ends to
+   * load, survive a swap, and are dropped on unload. To change the list,
+   * unload and reload the instance. Instance mounts are logged and ignored.
+   */
+  setMounts(instance: string, mounts: Mount[]): void;
   /**
    * Writes a value to the robot in `instance`.
    *
@@ -649,6 +657,9 @@ export async function start(
     },
     screenState(id, element) {
       return wasm.screen_state(id, element);
+    },
+    setMounts(id, mounts) {
+      wasm.set_mounts(id, JSON.stringify(mounts));
     },
     frame(ids = []) {
       wasm.frame(ids);
