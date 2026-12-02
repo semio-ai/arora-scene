@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use arora_visuals::instance::{ElementNode, EntityInstance, InstanceElements, InstanceSystems};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use serde::Serialize;
 
 use crate::robot::Screen;
@@ -365,17 +365,16 @@ fn apply_screen_images(
             let held = supplied
                 .supplied
                 .get(&key)
-                .filter(|handle| images.contains(*handle))
+                .filter(|handle| {
+                    images.get(*handle).is_some_and(|asset| {
+                        asset.width() == image.width && asset.height() == image.height
+                    })
+                })
                 .cloned();
             if let Some(handle) = held {
                 let mut existing = images
                     .get_mut(&handle)
                     .expect("the supplied asset is present");
-                existing.resize(Extent3d {
-                    width: image.width,
-                    height: image.height,
-                    depth_or_array_layers: 1,
-                });
                 // GPU extraction takes the CPU buffer, so rebuild it even
                 // when the previous upload left data=None.
                 existing.data = Some(image.rgba);
@@ -388,7 +387,12 @@ fn apply_screen_images(
                 );
                 asset.texture_descriptor.usage |= TextureUsages::COPY_DST;
                 asset.data = Some(image.rgba);
-                supplied.supplied.insert(key, images.add(asset));
+                // A resized image gets a new GPU texture view. Giving both
+                // solid and ghost materials a new handle makes them rebind
+                // that view instead of keeping the previous texture alive.
+                if let Some(old) = supplied.supplied.insert(key, images.add(asset)) {
+                    supplied.retired.push(old);
+                }
             }
         } else if let Some(image) = supplied.supplied.remove(&key) {
             supplied.retired.push(image);
@@ -666,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_pixels_replace_after_gpu_extraction_and_resize_in_place() {
+    fn supplied_pixels_replace_after_gpu_extraction_and_rebind_after_resize() {
         let mut app = app();
         robot(&mut app, "a", 0.25);
         app.update();
@@ -700,16 +704,60 @@ mod tests {
             .get_mut(&image)
             .unwrap()
             .data = None;
-        set_image(&mut app, "a", "named", 3, 1, 201);
+        set_image(&mut app, "a", "named", 2, 3, 100);
         app.update();
         assert_eq!(
             app.world()
                 .resource::<ScreenImages>()
                 .supplied("a", "named"),
-            Some(&image)
+            Some(&image),
+            "equal-sized live frames reuse the uploaded texture"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .unwrap()
+                .data
+                .as_ref()
+                .unwrap()
+                .as_slice(),
+            &[100; 24]
+        );
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap()
+            .data = None;
+        set_image(&mut app, "a", "named", 3, 1, 201);
+        app.update();
+        let resized = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        assert_ne!(
+            resized, image,
+            "a resized GPU view requires new solid and ghost bindings"
+        );
+        assert!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .is_none(),
+            "old upload retired once"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&screen.material)
+                .unwrap()
+                .base_color_texture,
+            Some(resized.clone())
         );
         let images = app.world().resource::<Assets<Image>>();
-        let asset = images.get(&image).unwrap();
+        let asset = images.get(&resized).unwrap();
         assert_eq!((asset.width(), asset.height()), (3, 1));
         assert_eq!(asset.data.as_ref().unwrap().as_slice(), &[201; 12]);
         assert_eq!(
