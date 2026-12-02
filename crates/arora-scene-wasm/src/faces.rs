@@ -1,7 +1,7 @@
 //! A host's face requests and the state confirmed by the render-only layer.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use arora_scene::robots::{Outcome, RobotAsset, RobotLoad, RobotOutcomes, RobotRequestSystems};
 use arora_scene::stage::{Palette, Stage};
@@ -96,6 +96,75 @@ pub(crate) struct RefusedRobotLoads(pub Vec<(RobotLoad, String)>);
 #[derive(Resource, Default)]
 pub(crate) struct FaceTargets(pub HashMap<String, Handle<Image>>);
 
+pub(crate) struct MountedFaceTarget {
+    pub face: String,
+    pub instance: String,
+    pub element: String,
+    pub image: Handle<Image>,
+}
+
+type ScreenKey = (String, String);
+type BindingConflict = (String, ScreenKey, ScreenKey);
+
+/// One screen owns each face. Image overrides change a screen's material,
+/// not its ownership: every valid mounted screen stays in the candidates.
+#[derive(Resource, Default)]
+pub(crate) struct FaceBindings {
+    owners: HashMap<String, ScreenKey>,
+    warned: HashSet<BindingConflict>,
+}
+
+impl FaceBindings {
+    pub(crate) fn resolve(
+        &mut self,
+        candidates: impl IntoIterator<Item = MountedFaceTarget>,
+    ) -> HashMap<String, Handle<Image>> {
+        let mut groups: BTreeMap<String, BTreeMap<ScreenKey, Handle<Image>>> = BTreeMap::new();
+        for candidate in candidates {
+            groups
+                .entry(candidate.face)
+                .or_default()
+                .entry((candidate.instance, candidate.element))
+                .or_insert(candidate.image);
+        }
+        self.owners.retain(|face, owner| {
+            groups
+                .get(face)
+                .is_some_and(|screens| screens.contains_key(owner))
+        });
+        let mut targets = HashMap::new();
+        let mut conflicts = HashSet::new();
+        for (face, screens) in groups {
+            // A retained pair wins even when a new, lexically earlier pair
+            // appears. Removal of the owner permits deterministic reassignment.
+            let owner = self
+                .owners
+                .entry(face.clone())
+                .or_insert_with(|| screens.keys().next().unwrap().clone())
+                .clone();
+            targets.insert(face.clone(), screens[&owner].clone());
+            for screen in screens.keys().filter(|screen| **screen != owner) {
+                let conflict = (face.clone(), owner.clone(), screen.clone());
+                if !self.warned.contains(&conflict) {
+                    log::warn!(
+                        "face {face:?} stays on screen {:?}; ignoring conflicting screen {screen:?}",
+                        owner,
+                    );
+                }
+                conflicts.insert(conflict);
+            }
+        }
+        self.warned = conflicts;
+        targets
+    }
+
+    pub(crate) fn owns(&self, face: &str, instance: &str, element: &str) -> bool {
+        self.owners
+            .get(face)
+            .is_some_and(|(owner, screen)| owner == instance && screen == element)
+    }
+}
+
 pub(crate) enum FaceOutcome {
     Loaded {
         face: String,
@@ -188,6 +257,7 @@ impl Plugin for FacesPlugin {
         .init_resource::<FaceRequests>()
         .init_resource::<RefusedRobotLoads>()
         .init_resource::<FaceTargets>()
+        .init_resource::<FaceBindings>()
         .init_resource::<FaceOutcomes>()
         .add_message::<RequestRedraw>()
         .configure_sets(Update, FaceTargetSystems.after(InstanceSystems::Derive))
@@ -860,6 +930,62 @@ mod tests {
                 .is_none(),
             "another actual active owner retains the image"
         );
+    }
+
+    fn mounted(
+        face: &str,
+        instance: &str,
+        element: &str,
+        image: &Handle<Image>,
+    ) -> MountedFaceTarget {
+        MountedFaceTarget {
+            face: face.into(),
+            instance: instance.into(),
+            element: element.into(),
+            image: image.clone(),
+        }
+    }
+
+    #[test]
+    fn singular_target_choice_is_lexical_then_retains_its_valid_owner() {
+        let mut images = Assets::<Image>::default();
+        let a = images.add(Image::default());
+        let b = images.add(Image::default());
+        let mut bindings = FaceBindings::default();
+        let chosen = bindings.resolve([
+            mounted("face", "b", "display", &b),
+            mounted("face", "a", "display", &a),
+        ]);
+        assert_eq!(chosen["face"], a);
+        assert!(bindings.owns("face", "a", "display"));
+        assert!(!bindings.owns("face", "b", "display"));
+        // An image override leaves the owning mount in this complete list.
+        let chosen = bindings.resolve([
+            mounted("face", "0", "new-display", &b),
+            mounted("face", "a", "display", &a),
+        ]);
+        assert_eq!(chosen["face"], a);
+        assert!(bindings.owns("face", "a", "display"));
+        let chosen = bindings.resolve([mounted("face", "0", "new-display", &b)]);
+        assert_eq!(chosen["face"], b);
+        assert!(!bindings.owns("face", "a", "display"));
+        assert!(bindings.owns("face", "0", "new-display"));
+    }
+
+    #[test]
+    fn repeated_identical_mounts_are_harmless_and_removal_releases_the_owner() {
+        let mut images = Assets::<Image>::default();
+        let image = images.add(Image::default());
+        let mut bindings = FaceBindings::default();
+        let chosen = bindings.resolve([
+            mounted("face", "robot", "display", &image),
+            mounted("face", "robot", "display", &image),
+        ]);
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen["face"], image);
+        assert!(bindings.owns("face", "robot", "display"));
+        assert!(bindings.resolve([]).is_empty());
+        assert!(!bindings.owns("face", "robot", "display"));
     }
 
     #[derive(Resource)]
