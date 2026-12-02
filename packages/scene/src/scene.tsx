@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
-import { mountScene, unmountScene, wasLoadRetired, type SceneHandle } from "./load";
+import { mountScene, unmountScene, wasLoadRetired, wasLoadRefused, type SceneHandle } from "./load";
 import { RobotRequests } from "./robot-requests";
 import type { Backend, Pose, Repair, SceneEvent, SceneOptions } from "./types";
 
@@ -64,7 +64,7 @@ export function Scene({
 }: SceneProps) {
   const container = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<SceneHandle>();
-  const requests = useRef(new RobotRequests(wasLoadRetired));
+  const requests = useRef(new RobotRequests(wasLoadRetired, wasLoadRefused));
 
   // Read at mount: a running scene does not restart for new props.
   const first = useRef({ options, backend, onReady, onError });
@@ -105,8 +105,8 @@ export function Scene({
   // same key is not tried again.
   useEffect(() => {
     if (!scene) return;
-    requests.current.sync(scene, robots, () => owns(scene), onError);
-  }, [scene, robots, onError]);
+    requests.current.sync(scene, robots, () => owns(scene), onError, onEvent);
+  }, [scene, robots, onError, onEvent]);
 
   // Events go to the `<Scene>` showing the scene, and only while it does: a
   // parked scene, or one another `<Scene>` has taken, must not call into this
