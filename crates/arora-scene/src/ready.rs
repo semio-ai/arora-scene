@@ -55,6 +55,11 @@ pub struct Ready {
     pub drawn: bool,
 }
 
+/// Where robots drawn are reported, for systems that act on a robot the
+/// frame it is.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ReadySystems;
+
 /// The robots ready since a host last took them, in the order they were.
 #[derive(Resource, Default)]
 pub struct RobotsReady(pub Vec<Ready>);
@@ -97,7 +102,7 @@ impl Plugin for ReadyPlugin {
         let (sender, receiver) = channel();
         app.insert_resource(Reports(Mutex::new(receiver)))
             .init_resource::<RobotsReady>()
-            .add_systems(Update, ready_drawn_robots);
+            .add_systems(Update, ready_drawn_robots.in_set(ReadySystems));
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .insert_resource(ReportSender(sender))

@@ -26,9 +26,9 @@ log = "0.4"
 # Its Bevy minor and the one below must agree. Bevy's derives produce concrete
 # types, so a skew is a wall of trait errors rather than a version warning.
 # TODO(semio-agent): replace this temporary integration pin with a release.
-arora-visuals = { git = "https://github.com/semio-ai/arora-visuals", rev = "4b8d98218389666501655c82f86a6fe11d0c6aa7" }
+arora-visuals = { git = "https://github.com/semio-ai/arora-visuals", rev = "f3565180416fbd5f3ff6121af32a965aa02a5d08" }
 # The GLB repair passes must come from the same repository revision.
-arora-import = { git = "https://github.com/semio-ai/arora-visuals", rev = "4b8d98218389666501655c82f86a6fe11d0c6aa7" }
+arora-import = { git = "https://github.com/semio-ai/arora-visuals", rev = "f3565180416fbd5f3ff6121af32a965aa02a5d08" }
 # TODO(semio-agent): replace the temporary render-only face revision with a release.
 vizij-face-layer = { git = "https://github.com/vizij-ai/vizij-rs", rev = "306969bb46b582cfffe65a1200f1164c5efa56c4", default-features = false }
 
@@ -44,6 +44,18 @@ bevy = { version = "0.20", default-features = false }
 # is this one: the wasm module is linked here.
 [patch.crates-io]
 bevy_pbr = { git = "https://github.com/semio-ai/bevy_pbr-safari-fixed", rev = "ae917f3" }
+
+# The face layer pins the shared layer at a revision of its own. Both must be
+# the one copy this workspace builds against, or the face layer's types and
+# plugins are a second, unrelated set beside the scene's; this carries the
+# face layer onto the revision named above. Drop it once a face layer
+# revision pins that same one.
+#
+# It names the host `www.github.com` because Cargo refuses a patch whose
+# source is the repository it patches, at any revision; GitHub serves the same
+# repository there, and Cargo counts it as another source.
+[patch."https://github.com/semio-ai/arora-visuals"]
+arora-visuals = { git = "https://www.github.com/semio-ai/arora-visuals", rev = "f3565180416fbd5f3ff6121af32a965aa02a5d08" }
 
 # Iterating: Bevy and every other dependency fully optimised, which is paid
 # once, and this workspace's own code lightly, so a change rebuilds in

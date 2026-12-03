@@ -17,8 +17,9 @@
 //!   transforms are), a selection or stage choice changed;
 //! - **work is still owed**: the robots have not been measured for the first
 //!   framing or one asked for, a robot has not spawned or not yet
-//!   been reported drawn, or a pipeline is still compiling — each of which
-//!   only finishes on a later frame;
+//!   been reported drawn, a pipeline is still compiling, or the outline has
+//!   still to prepare or is preparing — each of which only finishes on a
+//!   later frame;
 //! - **something animates by itself**: the aurora's light changes every frame
 //!   in its shader, so while a curtain is in view the scene ticks at
 //!   [`Redraw::aurora_hz`] rather than at the display's rate.
@@ -117,6 +118,10 @@ struct Owed<'w, 's> {
         ),
     >,
     pending: Res<'w, PipelinesPending>,
+    /// A robot drawn whose outline preparing waits for a still view, and a
+    /// view preparing: its frames are what build the pipelines.
+    prepare: Res<'w, crate::prepare::PrepareOwed>,
+    preparing: Query<'w, 's, (), With<arora_visuals::outline::PrepareOutline>>,
     glides: Query<'w, 's, (), With<Glide>>,
     moved: Query<'w, 's, (Entity, &'static GlobalTransform), Changed<GlobalTransform>>,
     /// Where each entity whose transform was written last stood.
@@ -186,6 +191,8 @@ impl Owed<'_, '_> {
             || (!self.census.taken && !self.robots.is_empty())
             || !self.drawing.is_empty()
             || self.pending.0.load(Ordering::Relaxed)
+            || self.prepare.0
+            || !self.preparing.is_empty()
             || !self.glides.is_empty()
             || moved
             || shown
@@ -315,6 +322,7 @@ mod tests {
             .init_resource::<crate::Census>()
             .init_resource::<arora_visuals::select::Selections>()
             .init_resource::<PipelinesPending>()
+            .init_resource::<crate::prepare::PrepareOwed>()
             .init_resource::<Palette>()
             .init_resource::<BelowFloor>()
             .insert_resource(Stage {

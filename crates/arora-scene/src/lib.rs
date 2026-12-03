@@ -25,6 +25,7 @@ pub mod ghosts;
 pub mod instance;
 pub mod joints;
 pub mod mounts;
+mod prepare;
 pub mod ready;
 pub mod redraw;
 pub mod robot;
@@ -305,6 +306,16 @@ impl Plugin for ScenePlugin {
                 measure,
             )
                 .chain(),
+        )
+        // After the robots drawn this frame are reported, and after the glide
+        // has taken its step, so the frame a glide ends can ask.
+        .init_resource::<prepare::PrepareOwed>()
+        .add_systems(
+            Update,
+            (prepare::note_drawn, prepare::prepare_when_still)
+                .chain()
+                .after(ready::ReadySystems)
+                .after(fit_orbit),
         );
     }
 }

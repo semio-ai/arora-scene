@@ -239,7 +239,7 @@ dependencies = [
 [[package]]
 name = "arora-import"
 version = "0.1.1"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=4b8d98218389666501655c82f86a6fe11d0c6aa7#4b8d98218389666501655c82f86a6fe11d0c6aa7"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=f3565180416fbd5f3ff6121af32a965aa02a5d08#f3565180416fbd5f3ff6121af32a965aa02a5d08"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "arora-visuals"
 version = "0.1.0"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=4b8d98218389666501655c82f86a6fe11d0c6aa7#4b8d98218389666501655c82f86a6fe11d0c6aa7"
+source = "git+https://www.github.com/semio-ai/arora-visuals?rev=f3565180416fbd5f3ff6121af32a965aa02a5d08#f3565180416fbd5f3ff6121af32a965aa02a5d08"
 dependencies = [
  "anyhow",
  "bevy",
