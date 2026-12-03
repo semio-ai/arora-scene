@@ -27,6 +27,7 @@ pub mod joints;
 pub mod mounts;
 pub mod ready;
 pub mod redraw;
+pub mod renderer;
 pub mod robot;
 pub mod robots;
 pub mod screens;

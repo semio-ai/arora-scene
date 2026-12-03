@@ -312,9 +312,11 @@ fn hang_curtains(
     mut materials: ResMut<Assets<AuroraMaterial>>,
 ) {
     for (index, shape) in shapes().iter().enumerate() {
+        // Kept in the main world too, so a renderer rebuilt after a lost
+        // device can upload it again.
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::default(),
         );
         let columns = SEGMENTS + 1;
         let mut uvs = Vec::with_capacity(columns * 2);

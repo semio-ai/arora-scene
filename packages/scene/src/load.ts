@@ -49,6 +49,7 @@ interface Module {
   ) => void;
   control: (command: string) => void;
   cancel_drag: () => void;
+  recover_renderer: () => void;
   set_modifiers: (
     alt: boolean,
     shift: boolean,
@@ -296,6 +297,19 @@ export interface SceneHandle {
    * effect in the next frame, before anything else happens to the drag.
    */
   cancelDrag(): void;
+  /**
+   * Rebuilds the renderer after a `rendererLost` event, from a new adapter
+   * and device, keeping every robot, control, selection and the camera. A
+   * `rendererRestored` event says the new device has arrived. Does nothing
+   * while the renderer draws.
+   *
+   * Call it only once the page is visible and `navigator.gpu` gives a
+   * hardware adapter again (for the WebGL 2 backend, once the canvas's
+   * context is restored): a rebuild the browser has no adapter for fails
+   * inside the renderer's setup, which ends the scene for the life of the
+   * page.
+   */
+  recoverRenderer(): void;
   /**
    * Says which modifier keys are held, for the scene to stamp on each
    * `control` event from the next frame on, until called again. Pass the
@@ -567,6 +581,10 @@ export async function start(
   // last press other than the primary's was (see the listeners below).
   let overControl = false;
   let pressedOnControl = false;
+  // The renderer's stop not yet followed by a rebuild, replayed to a handler
+  // set while it lasts: a host remounting its view mid-outage must still
+  // hear that nothing is drawing.
+  let lost: Extract<SceneEvent, { type: "rendererLost" }> | undefined;
   // Every handler the page sets goes through this, so each load is settled
   // whether or not the page listens. An instance's outcomes arrive in the
   // order its loads were asked for, so each settles the oldest still waiting.
@@ -574,6 +592,8 @@ export async function start(
     (handler?: (event: SceneEvent) => void) => (event: SceneEvent) => {
       if (event.type === "overlay")
         overControl = event.pointer !== null && !event.pointer.held;
+      if (event.type === "rendererLost") lost = event;
+      if (event.type === "rendererRestored") lost = undefined;
       if (event.type === "faceLoaded" || event.type === "faceLoadFailed") {
         const held = face(event.face);
         const settled = held.pending.shift();
@@ -679,6 +699,9 @@ export async function start(
     },
     cancelDrag() {
       wasm.cancel_drag();
+    },
+    recoverRenderer() {
+      wasm.recover_renderer();
     },
     setModifiers({ alt, shift, meta, ctrl }) {
       wasm.set_modifiers(alt, shift, meta, ctrl);
@@ -819,6 +842,7 @@ export async function start(
       // Replay that confirmed snapshot without asking the renderer to emit twice.
       try {
         handler(sceneReady);
+        if (lost) handler(lost);
       } catch (error) {
         console.error(error);
       }

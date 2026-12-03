@@ -27,6 +27,7 @@ use arora_scene::controls::{
 };
 use arora_scene::controls::{Pose, ScenePose};
 use arora_scene::redraw::RedrawOnChangePlugin;
+use arora_scene::renderer::{RendererHealth, RendererRecoveryPlugin};
 use arora_scene::robots::{
     Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
 };
@@ -813,6 +814,11 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
             }),
     )
     .add_plugins(ScenePlugin)
+    // A lost GPU device stops the drawing and is reported to the page, which
+    // asks for the rebuild once the browser can give the scene an adapter.
+    .insert_resource(RendererHealth::notifying(wake))
+    .add_plugins(RendererRecoveryPlugin)
+    .add_systems(First, take_recovery)
     .insert_resource(SceneOptions {
         still,
         gizmo,
@@ -829,7 +835,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_systems(PreStartup, resolve_detail)
     .add_systems(First, resolve_detail)
     .add_systems(Startup, keep_waker)
-    .add_systems(Last, emit_scene_ready)
+    .add_systems(Last, (emit_scene_ready, emit_renderer_health))
     .add_systems(
         Update,
         take_pushed
@@ -1109,6 +1115,20 @@ enum SceneEvent<'a> {
     /// A press with a button other than the primary on a control, which the
     /// page acts on as it likes.
     ControlPress(&'a ControlPress),
+    /// The renderer stopped: the GPU device was lost, or the GPU rejected the
+    /// scene's work. The canvas keeps its last frame and the scene keeps
+    /// running, drawing nothing, until the page asks for a rebuild
+    /// ([`recover_renderer`]).
+    RendererLost {
+        /// `deviceLost`, `outOfMemory`, `validation` or `internal`.
+        reason: &'static str,
+        message: &'a str,
+    },
+    /// A rebuilt renderer has its new device, and draws from the next frame.
+    RendererRestored {
+        backend: &'static str,
+        adapter: &'a str,
+    },
 }
 
 #[derive(Serialize)]
@@ -1435,6 +1455,73 @@ fn resolve_detail(
     request.confirm(&mut opts, &adapter.name);
 }
 
+fn backend_name() -> &'static str {
+    if cfg!(feature = "webgpu") {
+        "webgpu"
+    } else {
+        "webgl2"
+    }
+}
+
+/// Whether the page has asked for the renderer to be rebuilt.
+static RECOVER: AtomicBool = AtomicBool::new(false);
+
+/// Rebuilds a stopped renderer from a new adapter and device: after a
+/// `rendererLost` event, once the page is visible and the browser will give
+/// it an adapter. Robots, camera and selection carry over. A `rendererRestored`
+/// event says the new device has arrived. Does nothing while the renderer
+/// draws.
+///
+/// A rebuild against a browser that has no adapter to give fails inside
+/// Bevy's renderer setup, which ends the scene for the life of the page; so
+/// the page checks first.
+#[wasm_bindgen]
+pub fn recover_renderer() {
+    RECOVER.store(true, Ordering::SeqCst);
+    wake();
+}
+
+/// Hands the page's rebuild request to the renderer, which acts on it after
+/// this frame's main schedule.
+fn take_recovery(mut health: ResMut<RendererHealth>) {
+    if RECOVER.swap(false, Ordering::SeqCst) {
+        health.request_recovery();
+    }
+}
+
+/// Reports a renderer stop, and a rebuilt renderer's arrival: Bevy puts the
+/// new adapter's description in the main world once its device is created.
+fn emit_renderer_health(
+    mut health: ResMut<RendererHealth>,
+    adapter: Option<Res<RenderAdapterInfo>>,
+    mut redraw: MessageWriter<bevy::window::RequestRedraw>,
+) {
+    if let Some(loss) = health.take_unreported() {
+        send(&SceneEvent::RendererLost {
+            reason: loss.kind.as_str(),
+            message: &loss.description,
+        });
+    }
+    if !health.recovering() {
+        return;
+    }
+    let Some(adapter) = adapter.filter(|adapter| adapter.is_changed()) else {
+        // The new device arrives from a browser promise, which wakes nothing,
+        // and Bevy only takes it up in a frame: so frames keep coming until
+        // it has.
+        redraw.write(bevy::window::RequestRedraw);
+        return;
+    };
+    health.finish_recovery();
+    send(&SceneEvent::RendererRestored {
+        backend: backend_name(),
+        adapter: &adapter.name,
+    });
+    // The surfaces and pipelines are new and nothing on screen has changed,
+    // so the loop would otherwise wait for input before drawing.
+    wake();
+}
+
 /// Report the renderer's actual adapter once it exists. Bevy installs this
 /// resource in the main world after its asynchronous renderer setup finishes.
 fn emit_scene_ready(
@@ -1448,11 +1535,7 @@ fn emit_scene_ready(
     }
     let Some(adapter) = adapter else { return };
     send(&SceneEvent::SceneReady {
-        backend: if cfg!(feature = "webgpu") {
-            "webgpu"
-        } else {
-            "webgl2"
-        },
+        backend: backend_name(),
         adapter: &adapter.name,
         software: request.software,
         detail: opts.detail.as_str(),

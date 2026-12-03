@@ -402,6 +402,12 @@ export interface ControlEvent {
   scale?: [number, number, number];
 }
 
+/**
+ * Why a renderer stopped: its GPU device was lost, or the GPU reported an
+ * out-of-memory, validation or internal error about the scene's work.
+ */
+export type RendererLossReason = "deviceLost" | "outOfMemory" | "validation" | "internal";
+
 /** Something the scene reports, by its `type`. */
 export type SceneEvent =
   /** The face has indexed its animatables; this does not claim GPU pixels. */
@@ -416,6 +422,16 @@ export type SceneEvent =
       detail: Detail;
       fellBack?: string;
     }
+  /**
+   * The renderer stopped, and the canvas keeps its last frame: the GPU
+   * device was lost (`deviceLost`: a browser destroys a background tab's
+   * device to reclaim memory), or the GPU rejected the scene's work. The
+   * scene keeps running, drawing nothing, until the page asks for a rebuild
+   * (`scene.recoverRenderer`). Sent once per stop.
+   */
+  | { type: "rendererLost"; reason: RendererLossReason; message: string }
+  /** A rebuilt renderer has its new device, and draws from the next frame. */
+  | { type: "rendererRestored"; backend: Backend; adapter: string }
   /** Sent each frame the overlay changed. */
   | ({ type: "overlay" } & OverlayFrame)
   /**
