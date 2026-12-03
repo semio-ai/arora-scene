@@ -1078,6 +1078,10 @@ enum SceneEvent<'a> {
         screens: &'a [arora_scene::screens::ScreenInfo],
         /// What its GLB had that a repair fixes; empty for a clean GLB.
         issues: Vec<IssueInfo>,
+        /// The size its joint rings take from its bounds, for a host to give
+        /// the other controls it hangs on this robot. Absent without bounds.
+        #[serde(rename = "controlSize", skip_serializing_if = "Option::is_none")]
+        control_size: Option<SizeInfo>,
     },
     /// A robot showing in its instance has been drawn as it will be: every
     /// mesh of it in the camera's view with its pipeline compiled (or failed
@@ -1476,9 +1480,28 @@ fn emit_face_events(mut outcomes: ResMut<faces::FaceOutcomes>) {
     }
 }
 
+/// A control size as the page's `ControlSize` spells it.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum SizeInfo {
+    Metres(f32),
+    Pixels(f32),
+}
+
+impl From<arora_scene::controls::GizmoSize> for SizeInfo {
+    fn from(size: arora_scene::controls::GizmoSize) -> Self {
+        match size {
+            arora_scene::controls::GizmoSize::World(metres) => SizeInfo::Metres(metres),
+            arora_scene::controls::GizmoSize::Pixels(pixels) => SizeInfo::Pixels(pixels),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_events(
     overlay: Res<Overlay>,
     index: Res<InstanceIndex>,
+    instances: Query<&EntityInstance>,
     tree: ElementTree,
     mut controls: ResMut<ControlEvents>,
     mut presses: ResMut<ControlPresses>,
@@ -1512,6 +1535,13 @@ fn emit_events(
                     .collect(),
                 screens,
                 issues: issues.iter().map(IssueInfo::from).collect(),
+                control_size: index
+                    .current(instance)
+                    .and_then(|root| instances.get(root).ok())
+                    .and_then(|shown| {
+                        arora_scene::controls::robot_control_size(shown.meta.root_bounds).joint
+                    })
+                    .map(SizeInfo::from),
             },
             Outcome::Failed {
                 instance,
@@ -1858,9 +1888,11 @@ mod tests {
             elements: Vec::new(),
             screens: &screens,
             issues: Vec::new(),
+            control_size: Some(SizeInfo::Metres(0.5)),
         };
         let event = serde_json::to_value(event).unwrap();
         assert_eq!(event["type"], "loaded");
+        assert_eq!(event["controlSize"], serde_json::json!({ "metres": 0.5 }));
         assert_eq!(
             event["screens"],
             serde_json::json!([

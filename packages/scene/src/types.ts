@@ -520,6 +520,12 @@ export interface Issue {
 export interface ShownRobot {
   instance: string;
   key?: string;
+  /**
+   * The size its joint rings take from its bounds, for the other controls a
+   * host hangs on this robot (a target's handles) so they match. Absent
+   * without bounds.
+   */
+  controlSize?: ControlSize;
   joints: Joint[];
   /** Each element's authored name (`""` if unnamed) and parent id (`null` for a root). */
   elements: { id: string; name: string; parent: string | null }[];

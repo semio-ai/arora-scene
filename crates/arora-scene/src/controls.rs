@@ -166,7 +166,10 @@ fn size_robot_controls(
     }
 }
 
-fn robot_control_size(bounds: Option<(f32, f32, f32, f32)>) -> ControlSize {
+/// The size a robot's controls take from its XY bounds, a quarter of its
+/// larger extent, in the world: the joint rings' size, and the one a host
+/// gives the other controls it hangs on that robot so they all match.
+pub fn robot_control_size(bounds: Option<(f32, f32, f32, f32)>) -> ControlSize {
     let size = bounds.and_then(|(_, _, width, height)| {
         (width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0)
             .then_some(width.max(height))
