@@ -13,14 +13,15 @@
 //! motion is the vertex shader's, from the view's time (or a held time) and
 //! the curtain's shape in its material: the mesh is only a strip of `uv`s,
 //! uploaded once, so a swaying curtain costs the CPU nothing per frame. Each
-//! curtain's bounds cover everywhere its sway can carry it, so the engine's
-//! own frustum culling decides what is in view. Their light comes from
-//! `aurora.wesl` too, drawn additively.
+//! curtain's bounds cover everywhere its sway can carry it, and the engine
+//! is told not to remeasure them, so its own frustum culling decides what is
+//! in view. Their light comes from `aurora.wesl` too, drawn additively.
 //!
 //! [`Aurora`] holds what is tuned by eye; the tuning panel moves it.
 
 use bevy::asset::{embedded_asset, embedded_path, AssetPath, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
@@ -344,8 +345,12 @@ fn hang_curtains(
             Transform::IDENTITY,
             Visibility::Hidden,
             // Given rather than measured: measured, they would be the empty
-            // ribbon's, and the wave never remeasures them.
+            // ribbon's, a point at the origin, and a curtain would draw only
+            // while the origin is in view. `NoAutoAabb` keeps Bevy from
+            // remeasuring them, which it otherwise does on a mesh's first
+            // frame.
             reach(shape, &aurora, &opts),
+            NoAutoAabb,
             NotShadowCaster,
             NotShadowReceiver,
             StageMesh,
@@ -559,6 +564,41 @@ mod tests {
                     "{environment:?} {theme:?}"
                 );
             }
+        }
+    }
+
+    /// Bevy measures a new mesh's bounds on its first frame. The curtains'
+    /// meshes are empty until the vertex shader places them, so a measured
+    /// box is a point at the origin, and frustum culling would hide every
+    /// curtain whenever the camera looks away from it.
+    #[test]
+    fn curtains_keep_their_reach_through_the_engines_bounds_pass() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<AuroraMaterial>()
+        .insert_resource(SceneOptions::default())
+        .insert_resource(Aurora::default());
+        let world = app.world_mut();
+        world.run_system_once(hang_curtains).unwrap();
+        world
+            .run_system_once(bevy::camera::visibility::calculate_bounds)
+            .unwrap();
+        let shapes = shapes();
+        let mut curtains = world.query::<(&AuroraCurtain, &Aabb)>();
+        let found: Vec<_> = curtains.iter(world).collect();
+        assert_eq!(found.len(), shapes.len());
+        for (curtain, aabb) in found {
+            let wanted = reach(
+                &shapes[curtain.index],
+                &Aurora::default(),
+                &SceneOptions::default(),
+            );
+            assert_eq!(aabb.center, wanted.center);
+            assert_eq!(aabb.half_extents, wanted.half_extents);
         }
     }
 }

@@ -250,9 +250,12 @@ impl Default for Palette {
         Self {
             // A near-black ground with the hills as a dark silhouette, a thin
             // grey glow along them, and the rest of the night the zenith's
-            // near-black. Set by eye with the tuning panel.
+            // near-black. Set by eye with the tuning panel. The ground must
+            // stay darker than the sky just above the hills, which draws at
+            // about #28 grey, or the hills and the floor's far edge vanish
+            // into it.
             dark: Look {
-                ground: Color::srgb_u8(0x17, 0x17, 0x17),
+                ground: Color::srgb_u8(0x1e, 0x1e, 0x1e),
                 zenith: Color::srgb_u8(0x03, 0x05, 0x0c),
                 horizon: Color::srgb_u8(0x55, 0x55, 0x55),
                 midpoint: 0.017_453_3,

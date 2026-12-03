@@ -42,6 +42,20 @@ export interface SceneOptions {
   inertia?: boolean;
   /** Show what sinks below the floor through it. Not shown when absent. */
   belowFloor?: BelowFloorOptions;
+  /**
+   * The floor's colour under each theme, as CSS hex colours (`"#1e1e1e"`),
+   * fixed at mount. A page sets it to match what surrounds the canvas, so
+   * nothing changes colour when the scene appears. The scene's own where
+   * absent; under the dark theme it must stay darker than the sky above the
+   * hills, about `#282828`, for the hills to show.
+   */
+  ground?: { dark?: string; light?: string };
+  /**
+   * The aurora's three colours as CSS hex colours, from its lower edge up,
+   * fixed at mount. The aurora shows in the dark theme's sky only. The
+   * scene's own where absent.
+   */
+  aurora?: { colors?: [string, string, string] };
 }
 
 /**
