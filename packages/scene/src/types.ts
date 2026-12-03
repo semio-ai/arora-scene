@@ -40,6 +40,12 @@ export interface SceneOptions {
   angle?: number;
   /** Let camera motion slow to a stop after its input ends. Off when absent. */
   inertia?: boolean;
+  /**
+   * Draw a held transform control's readings beside it, fixed at mount. On
+   * when absent; a page that draws its own tooltip from the overlay's
+   * `pointer` turns it off.
+   */
+  readout?: boolean;
   /** Show what sinks below the floor through it. Not shown when absent. */
   belowFloor?: BelowFloorOptions;
   /**

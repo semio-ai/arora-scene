@@ -659,6 +659,8 @@ struct Options {
     angle: Option<f32>,
     /// Let camera motion slow to a stop after its input ends. Off when absent.
     inertia: bool,
+    /// Draw a held transform control's readings beside it. On when absent.
+    readout: Option<bool>,
     /// The floor's colour under each theme, as CSS hex colours; the scene's
     /// own where absent. A host sets it to match the page around the canvas.
     ground: GroundOptions,
@@ -688,6 +690,7 @@ impl Options {
             pitch: self.pitch.unwrap_or(SceneOptions::default().pitch),
             angle: self.angle.unwrap_or(SceneOptions::default().angle),
             inertia: self.inertia,
+            readout: self.readout.unwrap_or(true),
             ..default()
         }
     }

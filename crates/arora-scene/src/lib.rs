@@ -160,6 +160,10 @@ pub struct SceneOptions {
     pub frames: toggles::Frames,
     /// How they are drawn.
     pub frame_style: toggles::FrameStyle,
+    /// Draw a held transform control's readings beside it. A host that
+    /// draws its own, from the overlay's `pointer`, turns this off so the
+    /// two do not show together.
+    pub readout: bool,
 }
 
 impl Default for SceneOptions {
@@ -190,6 +194,7 @@ impl Default for SceneOptions {
             panel: false,
             frames: toggles::Frames::Off,
             frame_style: toggles::FrameStyle::Arrows,
+            readout: true,
         }
     }
 }
@@ -265,7 +270,8 @@ impl Plugin for ScenePlugin {
                 place_readout,
             ),
         )
-        .add_systems(Startup, spawn_readout)
+        // Without the readout, `place_readout` finds nothing to place.
+        .add_systems(Startup, spawn_readout.run_if(readout_wanted))
         .init_resource::<arora_visuals::select::Selections>()
         // Bevy's own mesh picking is not added: it casts base vertices,
         // and a pick has to meet the mesh where a morph put it. The
@@ -693,6 +699,10 @@ struct Readout;
 /// One line of the readout, by its place in the stack.
 #[derive(Component)]
 struct ReadoutLine(usize);
+
+fn readout_wanted(opts: Res<SceneOptions>) -> bool {
+    opts.readout
+}
 
 fn spawn_readout(mut commands: Commands) {
     commands
@@ -1761,6 +1771,28 @@ pub fn report(opts: &SceneOptions, frames: &Frames, census: &Census) {
 
 #[cfg(test)]
 mod tests {
+    /// A host that draws its own readout gets none of the scene's.
+    #[test]
+    fn the_readout_is_spawned_only_when_wanted() {
+        use bevy::prelude::*;
+
+        for readout in [true, false] {
+            let mut app = App::new();
+            app.insert_resource(super::SceneOptions {
+                readout,
+                ..Default::default()
+            })
+            .add_systems(Startup, super::spawn_readout.run_if(super::readout_wanted));
+            app.update();
+            let spawned = app
+                .world_mut()
+                .query_filtered::<(), With<super::Readout>>()
+                .iter(app.world())
+                .count();
+            assert_eq!(spawned, usize::from(readout));
+        }
+    }
+
     /// Giving each mesh its own material carries what the original emitted
     /// before its intensity scaled it: read afresh, a copy of a material
     /// dimmed to nothing would take black for its colour, and stay black
