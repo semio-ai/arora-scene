@@ -1,5 +1,7 @@
 //! When a robot is drawn: once the GPU has finished a frame drawing every
-//! mesh of it the scene's camera sees, each with its pipeline compiled.
+//! mesh of it the scene's camera sees, each with its pipeline compiled, after
+//! the pipelines a person's first moves need have been built for it (see
+//! `prepare`) and with no pipeline still waiting to be built.
 //!
 //! **Loaded is not drawn.** A robot that has loaded whole, spawned and been
 //! indexed can still draw nothing for a while: creating a pipeline returns
@@ -12,7 +14,13 @@
 //! The scene draws every robot through one camera, so this watches that
 //! camera's view for each robot's own meshes, rather than ordering a camera
 //! per instance as the shared layer's `drawn` does. A robot with nothing in
-//! the camera's view has nothing to wait for, and is ready at once.
+//! the camera's view has no meshes to wait for.
+//!
+//! **Nothing waits to be built when it is reported.** A host shows the scene
+//! on this report, and a pipeline built after it is built inside a frame a
+//! person may be dragging in. So the report also waits for the robot to be
+//! prepared and for the pipeline cache to have nothing queued or compiling —
+//! a control or ghost added while the robot loads is built before it too.
 //!
 //! **Nothing holds a robot back for good.** A pipeline that failed for good
 //! never draws and the renderer logs it, so its mesh counts as settled.
@@ -34,6 +42,7 @@ use bevy::render::view::{ExtractedView, RenderVisibleEntities, RetainedViewEntit
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderCacheError;
 
+use crate::prepare::Prepared;
 use crate::robots::RobotAsset;
 use crate::OrbitCamera;
 
@@ -54,11 +63,6 @@ pub struct Ready {
     /// Whether it was seen drawn; false when it was given up on.
     pub drawn: bool,
 }
-
-/// Where robots drawn are reported, for systems that act on a robot the
-/// frame it is.
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ReadySystems;
 
 /// The robots ready since a host last took them, in the order they were.
 #[derive(Resource, Default)]
@@ -82,6 +86,8 @@ struct Watch {
     meshes: HashSet<MainEntity>,
     /// Frames since it started drawing.
     frames: u32,
+    /// Whether the pipelines a person's first moves need are built for it.
+    prepared: bool,
     /// Whether the frame drawing it whole was submitted.
     submitted: bool,
     /// Whether it was reported without waiting any longer.
@@ -102,7 +108,7 @@ impl Plugin for ReadyPlugin {
         let (sender, receiver) = channel();
         app.insert_resource(Reports(Mutex::new(receiver)))
             .init_resource::<RobotsReady>()
-            .add_systems(Update, ready_drawn_robots.in_set(ReadySystems));
+            .add_systems(Update, ready_drawn_robots);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .insert_resource(ReportSender(sender))
@@ -115,9 +121,12 @@ impl Plugin for ReadyPlugin {
     }
 }
 
+/// A drawing robot's root, what it is, and whether it is prepared.
+type DrawingRobot<'a> = (Entity, &'a RobotAsset, Has<Prepared>);
+
 /// Follow each robot still drawing, with its meshes, and the scene's camera.
 fn extract_drawing(
-    robots: Extract<Query<(Entity, &RobotAsset), With<Drawing>>>,
+    robots: Extract<Query<DrawingRobot, With<Drawing>>>,
     children: Extract<Query<&Children>>,
     meshes: Extract<Query<(), With<Mesh3d>>>,
     cameras: Extract<Query<Entity, With<OrbitCamera>>>,
@@ -127,14 +136,15 @@ fn extract_drawing(
         .iter()
         .next()
         .map(|camera| RetainedViewEntity::new(camera.into(), None, 0));
-    let drawing: HashSet<Entity> = robots.iter().map(|(root, _)| root).collect();
+    let drawing: HashSet<Entity> = robots.iter().map(|(root, _, _)| root).collect();
     watched.robots.retain(|root, _| drawing.contains(root));
-    for (root, robot) in &robots {
+    for (root, robot, prepared) in &robots {
         let watch = watched.robots.entry(root).or_insert_with(|| Watch {
             instance: robot.instance.clone(),
             ..default()
         });
         watch.frames += 1;
+        watch.prepared = prepared;
         if watch.meshes.is_empty() {
             watch.meshes = children
                 .iter_descendants(root)
@@ -184,6 +194,9 @@ fn watch_drawing(
     else {
         return;
     };
+    // A pipeline still to be built would be built in a frame after the
+    // report, which is the stall the report is meant to come after.
+    let building = pipelines.waiting_pipelines().next().is_some();
     let view_pipelines = specialized.get(&id);
     let queued = pending.get(&id).map(|queues| &queues.current_frame);
     // Each visible mesh, and whether it was drawn this frame: queued, with a
@@ -201,7 +214,7 @@ fn watch_drawing(
         })
         .collect();
     for (root, watch) in &mut watched.robots {
-        if watch.submitted {
+        if watch.submitted || !watch.prepared || building {
             continue;
         }
         let whole = watch

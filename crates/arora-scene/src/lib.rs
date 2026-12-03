@@ -307,15 +307,10 @@ impl Plugin for ScenePlugin {
             )
                 .chain(),
         )
-        // After the robots drawn this frame are reported, and after the glide
-        // has taken its step, so the frame a glide ends can ask.
-        .init_resource::<prepare::PrepareOwed>()
+        // After indexing, so a robot indexed this frame asks in it.
         .add_systems(
             Update,
-            (prepare::note_drawn, prepare::prepare_when_still)
-                .chain()
-                .after(ready::ReadySystems)
-                .after(fit_orbit),
+            prepare::prepare_drawing.after(InstanceSystems::Index),
         );
     }
 }
