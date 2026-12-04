@@ -31,8 +31,9 @@ export interface SceneOptions {
 }
 
 /**
- * How the floor shows what has sunk below it: tinted and seen through the
- * floor, with a solid line where it crosses the floor. On the WebGL 2 backend
+ * How the floor shows what has sunk below it: seen through the floor, and
+ * past `tolerance` tinted, with a solid line where it sinks past it. On the
+ * WebGL 2 backend
  * the floor cannot find what is below it, and is instead half see-through
  * while this is on.
  */
@@ -40,8 +41,9 @@ export interface BelowFloorOptions {
   /** A CSS hex colour (`"#ff4d2e"`, the default). */
   color?: string;
   /**
-   * How far below the floor, in metres, a surface may go before it is shown,
-   * so a foot standing on the floor is not: 0.005 when absent.
+   * How far below the floor, in metres, a surface may go before it is
+   * flagged, so a foot standing on the floor is not: 0.005 when absent. A
+   * surface sunk less is still seen through the floor, untinted.
    */
   tolerance?: number;
 }
@@ -176,6 +178,97 @@ export type Control =
        */
       faceViewer?: boolean;
     };
+
+/**
+ * Where a point of an annotation is: a position in the world (Z up, metres),
+ * or an element of a robot, by its instance and the id its `RobotData` gives
+ * it, with an offset in the element's own axes. A point on an element
+ * follows it.
+ */
+export type AnnotationMount =
+  | { kind: "world"; position: [number, number, number] }
+  | {
+      kind: "element";
+      instance: string;
+      id: string;
+      offset?: [number, number, number];
+    };
+
+/**
+ * Something drawn in the scene to mark what it shows, which takes no pointer
+ * and draws over everything, as a control does. Where an annotation is
+ * mounted and which way an arrow points are separate: an arrow on a foot
+ * can point down in the world (`frame: "world"`) or along the foot's own
+ * axes as it turns (`frame: "mount"`).
+ */
+export type Annotation =
+  /** A line from one point to another. */
+  | {
+      kind: "line";
+      from: AnnotationMount;
+      to: AnnotationMount;
+      /** A CSS hex colour; white when absent. */
+      color?: string;
+      dashed?: boolean;
+    }
+  /**
+   * An arrow from a point along `direction`, whose length is the arrow's
+   * length in metres. Its head is a transform control's arrowhead at `size`.
+   */
+  | {
+      kind: "arrow";
+      at: AnnotationMount;
+      direction: [number, number, number];
+      /** The frame `direction` is in; the world's when absent. */
+      frame?: "world" | "mount";
+      color?: string;
+      size?: ControlSize;
+    }
+  /**
+   * A dot at a point; `size` is its diameter, 12 pixels when absent. With
+   * `ground`, it stands on the floor below its point.
+   */
+  | {
+      kind: "marker";
+      at: AnnotationMount;
+      color?: string;
+      size?: ControlSize;
+      ground?: boolean;
+    }
+  /**
+   * Lines through points in order, back to the first when `closed`. With
+   * `ground`, every point drops to the floor (Z 0).
+   */
+  | {
+      kind: "path";
+      points: AnnotationMount[];
+      closed?: boolean;
+      color?: string;
+      dashed?: boolean;
+      ground?: boolean;
+    }
+  /**
+   * An area within points in order, filled (`fill` its opacity, 0.3 when
+   * absent) and outlined unless `outline` is false. Its points are taken to
+   * lie in one plane. With `ground`, every point drops to the floor: a
+   * polygon through a robot's feet is then its support polygon.
+   */
+  | {
+      kind: "polygon";
+      points: AnnotationMount[];
+      color?: string;
+      fill?: number;
+      outline?: boolean;
+      ground?: boolean;
+    };
+
+/**
+ * An instruction about one annotation, by the host's key for it: setting a
+ * key again replaces what it drew.
+ */
+export type AnnotationCommand =
+  | { op: "set"; key: string; annotation: Annotation }
+  | { op: "remove"; key: string };
 
 /**
  * An instruction about one control, by the driver's key for it, which is
