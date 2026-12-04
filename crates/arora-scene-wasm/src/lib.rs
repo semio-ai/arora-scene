@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use arora_scene::aurora::Aurora;
 use arora_scene::controls::{
     ControlCommand, ControlCommands, ControlEvent, ControlEvents, ControlPress, ControlPresses,
     GizmoDrags, Modifiers,
@@ -29,7 +30,7 @@ use arora_scene::redraw::RedrawOnChangePlugin;
 use arora_scene::robots::{
     Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
 };
-use arora_scene::stage::{BelowFloor, Environment, Theme};
+use arora_scene::stage::{BelowFloor, Environment, Palette, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{Detail, SceneOptions, ScenePlugin};
 use arora_visuals::active_area::ActiveArea;
@@ -150,6 +151,51 @@ impl BelowFloorOptions {
             below.tolerance = tolerance;
         }
         Ok(below)
+    }
+}
+
+/// The floor's colour under each theme, as JSON from the page.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct GroundOptions {
+    dark: Option<String>,
+    light: Option<String>,
+}
+
+impl GroundOptions {
+    /// The scene's palette with the page's ground colours in it.
+    fn palette(&self) -> Result<Palette, JsValue> {
+        let mut palette = Palette::default();
+        for (theme, colour) in [(Theme::Dark, &self.dark), (Theme::Light, &self.light)] {
+            if let Some(colour) = colour {
+                palette.look_mut(theme).ground = Srgba::hex(colour)
+                    .map_err(|e| error(format!("{colour:?} is not a colour: {e}")))?
+                    .into();
+            }
+        }
+        Ok(palette)
+    }
+}
+
+/// The aurora's colours, as JSON from the page.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AuroraOptions {
+    colors: Option<[String; 3]>,
+}
+
+impl AuroraOptions {
+    /// The scene's aurora with the page's colours in it.
+    fn aurora(&self) -> Result<Aurora, JsValue> {
+        let mut aurora = Aurora::default();
+        if let Some(colours) = &self.colors {
+            for (slot, colour) in aurora.colours.iter_mut().zip(colours) {
+                *slot = Srgba::hex(colour)
+                    .map_err(|e| error(format!("{colour:?} is not a colour: {e}")))?
+                    .into();
+            }
+        }
+        Ok(aurora)
     }
 }
 
@@ -612,6 +658,12 @@ struct Options {
     angle: Option<f32>,
     /// Let camera motion slow to a stop after its input ends. Off when absent.
     inertia: bool,
+    /// The floor's colour under each theme, as CSS hex colours; the scene's
+    /// own where absent. A host sets it to match the page around the canvas.
+    ground: GroundOptions,
+    /// The aurora's three colours, as CSS hex colours, from its lower edge
+    /// up; the scene's own where absent.
+    aurora: AuroraOptions,
     #[cfg(feature = "bench")]
     #[serde(flatten)]
     bench: bench::Options,
@@ -687,6 +739,8 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         Some(below) => below.shown()?,
         None => BelowFloor::default(),
     };
+    let palette = opts.ground.palette()?;
+    let aurora = opts.aurora.aurora()?;
     // Claimed only once the options are known good, so a mount refused for
     // bad options leaves the page free to mount again.
     if MOUNTED.swap(true, Ordering::SeqCst) {
@@ -765,6 +819,8 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         ..opts.scene_options()
     })
     .insert_resource(below)
+    .insert_resource(palette)
+    .insert_resource(aurora)
     .insert_resource(DetailRequest {
         requested: opts.detail,
         software: opts.software_adapter,
@@ -1022,6 +1078,13 @@ enum SceneEvent<'a> {
         screens: &'a [arora_scene::screens::ScreenInfo],
         /// What its GLB had that a repair fixes; empty for a clean GLB.
         issues: Vec<IssueInfo>,
+        /// The size its joint rings take from its bounds, for a host to give
+        /// the other controls it hangs on this robot. Absent without bounds,
+        /// and for a model with no robot root (no `RobotData`): it has no
+        /// joints, rig or elements for a control to be hung on, so no
+        /// instance is indexed for it.
+        #[serde(rename = "controlSize", skip_serializing_if = "Option::is_none")]
+        control_size: Option<SizeInfo>,
     },
     /// A robot showing in its instance has been drawn as it will be: every
     /// mesh of it in the camera's view with its pipeline compiled (or failed
@@ -1420,9 +1483,28 @@ fn emit_face_events(mut outcomes: ResMut<faces::FaceOutcomes>) {
     }
 }
 
+/// A control size as the page's `ControlSize` spells it.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum SizeInfo {
+    Metres(f32),
+    Pixels(f32),
+}
+
+impl From<arora_scene::controls::GizmoSize> for SizeInfo {
+    fn from(size: arora_scene::controls::GizmoSize) -> Self {
+        match size {
+            arora_scene::controls::GizmoSize::World(metres) => SizeInfo::Metres(metres),
+            arora_scene::controls::GizmoSize::Pixels(pixels) => SizeInfo::Pixels(pixels),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_events(
     overlay: Res<Overlay>,
     index: Res<InstanceIndex>,
+    instances: Query<&EntityInstance>,
     tree: ElementTree,
     mut controls: ResMut<ControlEvents>,
     mut presses: ResMut<ControlPresses>,
@@ -1456,6 +1538,13 @@ fn emit_events(
                     .collect(),
                 screens,
                 issues: issues.iter().map(IssueInfo::from).collect(),
+                control_size: index
+                    .current(instance)
+                    .and_then(|root| instances.get(root).ok())
+                    .and_then(|shown| {
+                        arora_scene::controls::robot_control_size(shown.meta.root_bounds).joint
+                    })
+                    .map(SizeInfo::from),
             },
             Outcome::Failed {
                 instance,
@@ -1704,6 +1793,34 @@ mod tests {
         );
     }
 
+    /// A page's floor and aurora colours reach the scene's palette and
+    /// aurora; what it leaves out keeps the scene's own.
+    #[test]
+    fn mount_json_sets_ground_and_aurora_colours() {
+        let opts: Options = serde_json::from_str(
+            r##"{"ground":{"dark":"#2a3b4c"},"aurora":{"colors":["#50C4B6","#F56B29","#FF9E00"]}}"##,
+        )
+        .unwrap();
+        let palette = opts.ground.palette().unwrap();
+        // Not the scene's own dark floor, so the host's colour is what shows.
+        assert_ne!(palette.dark.ground, Palette::default().dark.ground);
+        assert_eq!(
+            palette.dark.ground,
+            Color::from(Srgba::hex("#2a3b4c").unwrap())
+        );
+        assert_eq!(palette.light, Palette::default().light);
+        let aurora = opts.aurora.aurora().unwrap();
+        assert_eq!(
+            aurora.colours,
+            ["#50C4B6", "#F56B29", "#FF9E00"].map(|c| Color::from(Srgba::hex(c).unwrap()))
+        );
+        assert_eq!(aurora.brightness, Aurora::default().brightness);
+
+        let unset: Options = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.ground.palette().unwrap(), Palette::default());
+        assert_eq!(unset.aurora.aurora().unwrap(), Aurora::default());
+    }
+
     #[test]
     fn mount_json_accepts_both_contract_shapes_without_changing_ids() {
         let mounts: Vec<MountOptions> = serde_json::from_str(
@@ -1776,9 +1893,11 @@ mod tests {
             elements: Vec::new(),
             screens: &screens,
             issues: Vec::new(),
+            control_size: Some(SizeInfo::Metres(0.5)),
         };
         let event = serde_json::to_value(event).unwrap();
         assert_eq!(event["type"], "loaded");
+        assert_eq!(event["controlSize"], serde_json::json!({ "metres": 0.5 }));
         assert_eq!(
             event["screens"],
             serde_json::json!([

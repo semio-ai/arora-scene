@@ -587,7 +587,9 @@ mod tests {
             .texture_descriptor
             .usage
             .contains(TextureUsages::RENDER_ATTACHMENT));
-        assert_eq!(image.data.as_ref().unwrap()[..4], [0x17, 0x17, 0x17, 0xff]);
+        // A screen starts filled with the dark theme's floor colour.
+        let floor = Palette::default().dark.ground.to_srgba().to_u8_array();
+        assert_eq!(image.data.as_ref().unwrap()[..4], floor);
         let image = images.get(&second.target).unwrap();
         assert_eq!((image.width(), image.height()), (40, 20));
         assert!(app.world().get::<Mesh3d>(first.quad).is_some());
