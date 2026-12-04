@@ -26,6 +26,7 @@ use arora_scene::controls::{
     GizmoDrags, Modifiers,
 };
 use arora_scene::controls::{Pose, ScenePose};
+use arora_scene::hidden::PauseWhileHiddenPlugin;
 use arora_scene::redraw::RedrawOnChangePlugin;
 use arora_scene::renderer::{RendererHealth, RendererRecoveryPlugin};
 use arora_scene::robots::{
@@ -821,6 +822,9 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     // asks for the rebuild once the browser can give the scene an adapter.
     .insert_resource(RendererHealth::notifying(wake))
     .add_plugins(RendererRecoveryPlugin)
+    // A hidden page makes no GPU calls: a browser may take its GPU away and
+    // throw from the next call rather than fail it quietly.
+    .add_plugins(PauseWhileHiddenPlugin::new(page_shown))
     .add_systems(First, take_recovery)
     .insert_resource(SceneOptions {
         still,
@@ -885,6 +889,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
             .unwrap()
             .push(Request::Area(Some(Rect::new(x, y, x + w, y + h))));
     }
+    wake_when_shown();
     mark("app-built");
     app.run();
     Ok(())
@@ -946,6 +951,40 @@ fn wake_now() {
             wake();
         }
     });
+}
+
+/// Whether the page is showing. Off the web, always: only this crate's
+/// tests build it natively.
+fn page_shown() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|window| window.document())
+            .is_none_or(|document| document.visibility_state() == web_sys::VisibilityState::Visible)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    true
+}
+
+/// Wakes the scene when its page shows again, to draw what the page asked
+/// for while it was hidden: a scene that draws only on change has no other
+/// reason to.
+fn wake_when_shown() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let shown = Closure::<dyn FnMut()>::new(|| {
+            if page_shown() {
+                wake();
+            }
+        });
+        let _ = document
+            .add_event_listener_with_callback("visibilitychange", shown.as_ref().unchecked_ref());
+        // Kept for the page's life, as the scene is.
+        shown.forget();
+    }
 }
 
 fn keep_waker(proxy: Res<EventLoopProxyWrapper>) {

@@ -22,6 +22,7 @@
 pub mod aurora;
 pub mod controls;
 pub mod ghosts;
+pub mod hidden;
 pub mod instance;
 pub mod joints;
 pub mod mounts;
