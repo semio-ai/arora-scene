@@ -875,6 +875,10 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     );
 
     faces::install_screen_adapter(&mut app);
+    // Each device the renderer creates, its first and any rebuilt one.
+    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render_app.add_systems(bevy::render::RenderStartup, wake_on_device_loss);
+    }
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -985,6 +989,23 @@ fn wake_when_shown() {
         // Kept for the page's life, as the scene is.
         shown.forget();
     }
+}
+
+/// Wakes the scene when its GPU device is lost. Bevy learns of a loss only in
+/// a frame, and an idle scene that draws only on change has none coming: the
+/// loss would wait for the next input, and the page would show the last frame
+/// meanwhile without hearing why. Woken, the next frame reports it.
+///
+/// Only in the browser, where each callback is one more handler on the
+/// device's `lost` promise, beside Bevy's own; natively, wgpu keeps a single
+/// callback, and this would replace Bevy's.
+fn wake_on_device_loss(device: Res<bevy::render::renderer::RenderDevice>) {
+    #[cfg(target_arch = "wasm32")]
+    device
+        .wgpu_device()
+        .set_device_lost_callback(|_reason, _message| wake());
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = device;
 }
 
 fn keep_waker(proxy: Res<EventLoopProxyWrapper>) {
