@@ -109,7 +109,7 @@ enum Request {
 struct BelowFloorOptions {
     /// A CSS hex colour; the scene's warning colour when absent.
     color: Option<String>,
-    /// How far below the floor, in metres, a surface may go unshown.
+    /// How far below the floor, in metres, a surface may go unflagged.
     tolerance: Option<f32>,
 }
 
