@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arora_visuals::instance::{ElementNode, EntityInstance, InstanceElements, InstanceSystems};
+use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
@@ -413,8 +414,9 @@ fn apply_screen_images(
                 let mut existing = images
                     .get_mut(&handle)
                     .expect("the supplied asset is present");
-                // GPU extraction takes the CPU buffer, so rebuild it even
-                // when the previous upload left data=None.
+                // Replaced whole, whatever the asset holds now: the write
+                // marks it changed, and the next extraction uploads it into
+                // the existing texture.
                 existing.data = Some(image.rgba);
             } else {
                 let mut asset = Image::new_target_texture(
@@ -425,6 +427,11 @@ fn apply_screen_images(
                 );
                 asset.texture_descriptor.usage |= TextureUsages::COPY_DST;
                 asset.data = Some(image.rgba);
+                // Kept in the main world as well as uploaded: a rebuilt
+                // renderer re-extracts every image from the main world, and
+                // one whose pixels went to the GPU alone would come back
+                // blank. That is the one CPU copy of the page's pixels.
+                asset.asset_usage = RenderAssetUsages::default();
                 // A resized image gets a new GPU texture view. Giving both
                 // solid and ghost materials a new handle makes them rebind
                 // that view instead of keeping the previous texture alive.
@@ -968,6 +975,31 @@ mod tests {
             state(&app, "a", "unnamed").unwrap().source,
             ScreenSource::None
         );
+    }
+
+    /// A rebuilt renderer re-extracts every image from the main world, and
+    /// Bevy moves an image's pixels out to the GPU, leaving none behind, only
+    /// when the image is for the render world alone.
+    #[test]
+    fn supplied_pixels_stay_in_the_main_world_for_a_rebuilt_renderer() {
+        let mut app = app();
+        robot(&mut app, "a", 0.25);
+        app.update();
+        set_image(&mut app, "a", "named", 2, 3, 40);
+        app.update();
+        set_image(&mut app, "a", "named", 2, 3, 90);
+        app.update();
+        let image = app
+            .world()
+            .resource::<ScreenImages>()
+            .supplied("a", "named")
+            .unwrap()
+            .clone();
+        let images = app.world().resource::<Assets<Image>>();
+        let asset = images.get(&image).unwrap();
+        assert!(asset.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+        assert!(asset.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+        assert_eq!(asset.data.as_deref(), Some(&[90; 24][..]));
     }
 
     #[test]
