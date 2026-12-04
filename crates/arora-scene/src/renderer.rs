@@ -69,7 +69,7 @@ pub struct RendererLoss {
 /// Only the first error of an outage is kept: one lost device is usually
 /// followed by errors from work already queued against it, and those say
 /// nothing new.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct RendererHealth {
     /// Why the renderer stopped, while it is stopped.
     lost: Option<RendererLoss>,
@@ -84,19 +84,6 @@ pub struct RendererHealth {
     /// Called as soon as the renderer stops, so a host whose loop draws only
     /// on change wakes to report it rather than waiting for the next input.
     notify: Option<fn()>,
-}
-
-impl Default for RendererHealth {
-    fn default() -> Self {
-        Self {
-            lost: None,
-            unreported: None,
-            recovery_requested: false,
-            recovering: false,
-            settings: WgpuSettings::default(),
-            notify: None,
-        }
-    }
 }
 
 impl RendererHealth {
