@@ -1079,7 +1079,10 @@ enum SceneEvent<'a> {
         /// What its GLB had that a repair fixes; empty for a clean GLB.
         issues: Vec<IssueInfo>,
         /// The size its joint rings take from its bounds, for a host to give
-        /// the other controls it hangs on this robot. Absent without bounds.
+        /// the other controls it hangs on this robot. Absent without bounds,
+        /// and for a model with no robot root (no `RobotData`): it has no
+        /// joints, rig or elements for a control to be hung on, so no
+        /// instance is indexed for it.
         #[serde(rename = "controlSize", skip_serializing_if = "Option::is_none")]
         control_size: Option<SizeInfo>,
     },
@@ -1795,13 +1798,15 @@ mod tests {
     #[test]
     fn mount_json_sets_ground_and_aurora_colours() {
         let opts: Options = serde_json::from_str(
-            r##"{"ground":{"dark":"#1e1e1e"},"aurora":{"colors":["#50C4B6","#F56B29","#FF9E00"]}}"##,
+            r##"{"ground":{"dark":"#2a3b4c"},"aurora":{"colors":["#50C4B6","#F56B29","#FF9E00"]}}"##,
         )
         .unwrap();
         let palette = opts.ground.palette().unwrap();
+        // Not the scene's own dark floor, so the host's colour is what shows.
+        assert_ne!(palette.dark.ground, Palette::default().dark.ground);
         assert_eq!(
             palette.dark.ground,
-            Color::from(Srgba::hex("#1e1e1e").unwrap())
+            Color::from(Srgba::hex("#2a3b4c").unwrap())
         );
         assert_eq!(palette.light, Palette::default().light);
         let aurora = opts.aurora.aurora().unwrap();

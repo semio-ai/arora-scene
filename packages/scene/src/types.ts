@@ -532,7 +532,8 @@ export interface ShownRobot {
   /**
    * The size its joint rings take from its bounds, for the other controls a
    * host hangs on this robot (a target's handles) so they match. Absent
-   * without bounds.
+   * without bounds, and for a model with no robot root (no `RobotData`),
+   * which has no joints, rig or elements for a control to be hung on.
    */
   controlSize?: ControlSize;
   joints: Joint[];
