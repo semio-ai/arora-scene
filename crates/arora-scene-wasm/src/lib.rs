@@ -26,7 +26,9 @@ use arora_scene::controls::{
     GizmoDrags, Modifiers,
 };
 use arora_scene::controls::{Pose, ScenePose};
+use arora_scene::hidden::PauseWhileHiddenPlugin;
 use arora_scene::redraw::RedrawOnChangePlugin;
+use arora_scene::renderer::{RendererHealth, RendererRecoveryPlugin};
 use arora_scene::robots::{
     Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
 };
@@ -55,6 +57,12 @@ use bevy::window::WindowResolution;
 use bevy::winit::{EventLoopProxyWrapper, WinitUserEvent};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+// One backend per module. Code gated on `webgpu` assumes the WebGPU backend
+// alone: the device-loss wake would replace the GLES backend's single
+// device-lost callback in a module built with both.
+#[cfg(all(feature = "webgpu", feature = "webgl2"))]
+compile_error!("build the module with one of the `webgpu` and `webgl2` features, not both");
 
 #[cfg(feature = "bench")]
 mod bench;
@@ -658,6 +666,8 @@ struct Options {
     angle: Option<f32>,
     /// Let camera motion slow to a stop after its input ends. Off when absent.
     inertia: bool,
+    /// Draw a held transform control's readings beside it. On when absent.
+    readout: Option<bool>,
     /// The floor's colour under each theme, as CSS hex colours; the scene's
     /// own where absent. A host sets it to match the page around the canvas.
     ground: GroundOptions,
@@ -687,6 +697,7 @@ impl Options {
             pitch: self.pitch.unwrap_or(SceneOptions::default().pitch),
             angle: self.angle.unwrap_or(SceneOptions::default().angle),
             inertia: self.inertia,
+            readout: self.readout.unwrap_or(true),
             ..default()
         }
     }
@@ -813,6 +824,14 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
             }),
     )
     .add_plugins(ScenePlugin)
+    // A lost GPU device stops the drawing and is reported to the page, which
+    // asks for the rebuild once the browser can give the scene an adapter.
+    .insert_resource(RendererHealth::notifying(wake))
+    .add_plugins(RendererRecoveryPlugin)
+    // A hidden page makes no GPU calls: a browser may take its GPU away and
+    // throw from the next call rather than fail it quietly.
+    .add_plugins(PauseWhileHiddenPlugin::new(page_shown))
+    .add_systems(First, take_recovery)
     .insert_resource(SceneOptions {
         still,
         gizmo,
@@ -829,7 +848,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     .add_systems(PreStartup, resolve_detail)
     .add_systems(First, resolve_detail)
     .add_systems(Startup, keep_waker)
-    .add_systems(Last, emit_scene_ready)
+    .add_systems(Last, (emit_scene_ready, emit_renderer_health))
     .add_systems(
         Update,
         take_pushed
@@ -862,6 +881,10 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     );
 
     faces::install_screen_adapter(&mut app);
+    // Each device the renderer creates, its first and any rebuilt one.
+    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render_app.add_systems(bevy::render::RenderStartup, wake_on_device_loss);
+    }
 
     #[cfg(feature = "bench")]
     let continuous = bench::install(&mut app, &opts.bench);
@@ -876,6 +899,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
             .unwrap()
             .push(Request::Area(Some(Rect::new(x, y, x + w, y + h))));
     }
+    wake_when_shown();
     mark("app-built");
     app.run();
     Ok(())
@@ -937,6 +961,57 @@ fn wake_now() {
             wake();
         }
     });
+}
+
+/// Whether the page is showing. Off the web, always: only this crate's
+/// tests build it natively.
+fn page_shown() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|window| window.document())
+            .is_none_or(|document| document.visibility_state() == web_sys::VisibilityState::Visible)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    true
+}
+
+/// Wakes the scene when its page shows again, to draw what the page asked
+/// for while it was hidden: a scene that draws only on change has no other
+/// reason to.
+fn wake_when_shown() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let shown = Closure::<dyn FnMut()>::new(|| {
+            if page_shown() {
+                wake();
+            }
+        });
+        let _ = document
+            .add_event_listener_with_callback("visibilitychange", shown.as_ref().unchecked_ref());
+        // Kept for the page's life, as the scene is.
+        shown.forget();
+    }
+}
+
+/// Wakes the scene when its GPU device is lost. Bevy learns of a loss only in
+/// a frame, and an idle scene that draws only on change has none coming: the
+/// loss would wait for the next input, and the page would show the last frame
+/// meanwhile without hearing why. Woken, the next frame reports it.
+///
+/// Only in the browser, where each callback is one more handler on the
+/// device's `lost` promise, beside Bevy's own; natively, wgpu keeps a single
+/// callback, and this would replace Bevy's.
+fn wake_on_device_loss(device: Res<bevy::render::renderer::RenderDevice>) {
+    #[cfg(target_arch = "wasm32")]
+    device
+        .wgpu_device()
+        .set_device_lost_callback(|_reason, _message| wake());
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = device;
 }
 
 fn keep_waker(proxy: Res<EventLoopProxyWrapper>) {
@@ -1112,6 +1187,20 @@ enum SceneEvent<'a> {
     /// A press with a button other than the primary on a control, which the
     /// page acts on as it likes.
     ControlPress(&'a ControlPress),
+    /// The renderer stopped: the GPU device was lost, or the GPU rejected the
+    /// scene's work. The canvas keeps its last frame and the scene keeps
+    /// running, drawing nothing, until the page asks for a rebuild
+    /// ([`recover_renderer`]).
+    RendererLost {
+        /// `deviceLost`, `outOfMemory`, `validation` or `internal`.
+        reason: &'static str,
+        message: &'a str,
+    },
+    /// A rebuilt renderer has its new device, and draws from the next frame.
+    RendererRestored {
+        backend: &'static str,
+        adapter: &'a str,
+    },
 }
 
 #[derive(Serialize)]
@@ -1438,6 +1527,82 @@ fn resolve_detail(
     request.confirm(&mut opts, &adapter.name);
 }
 
+fn backend_name() -> &'static str {
+    if cfg!(feature = "webgpu") {
+        "webgpu"
+    } else {
+        "webgl2"
+    }
+}
+
+/// Whether the page has asked for the renderer to be rebuilt.
+static RECOVER: AtomicBool = AtomicBool::new(false);
+
+/// Rebuilds a stopped renderer from a new adapter and device: after a
+/// `rendererLost` event, once the page is visible and the browser will give
+/// it an adapter. Robots, camera and selection carry over. A `rendererRestored`
+/// event says the new device has arrived. Does nothing while the renderer
+/// draws.
+///
+/// A rebuild against a browser that has no adapter to give fails inside
+/// Bevy's renderer setup, which ends the scene for the life of the page; so
+/// the page checks first.
+#[wasm_bindgen]
+pub fn recover_renderer() {
+    RECOVER.store(true, Ordering::SeqCst);
+    wake();
+}
+
+/// Hands the page's rebuild request to the renderer, which acts on it after
+/// this frame's main schedule.
+///
+/// It also asks for the next frame. The rebuild starts after this frame's main
+/// schedule, so this frame's `emit_renderer_health` still sees no rebuild and
+/// asks for none; in a scene drawing only on change, nothing else would bring
+/// the frame that takes up the new device.
+fn take_recovery(
+    mut health: ResMut<RendererHealth>,
+    mut redraw: MessageWriter<bevy::window::RequestRedraw>,
+) {
+    if RECOVER.swap(false, Ordering::SeqCst) {
+        health.request_recovery();
+        redraw.write(bevy::window::RequestRedraw);
+    }
+}
+
+/// Reports a renderer stop, and a rebuilt renderer's arrival: Bevy puts the
+/// new adapter's description in the main world once its device is created.
+fn emit_renderer_health(
+    mut health: ResMut<RendererHealth>,
+    adapter: Option<Res<RenderAdapterInfo>>,
+    mut redraw: MessageWriter<bevy::window::RequestRedraw>,
+) {
+    if let Some(loss) = health.take_unreported() {
+        send(&SceneEvent::RendererLost {
+            reason: loss.kind.as_str(),
+            message: &loss.description,
+        });
+    }
+    if !health.recovering() {
+        return;
+    }
+    let Some(adapter) = adapter.filter(|adapter| adapter.is_changed()) else {
+        // The new device arrives from a browser promise, which wakes nothing,
+        // and Bevy only takes it up in a frame: so frames keep coming until
+        // it has.
+        redraw.write(bevy::window::RequestRedraw);
+        return;
+    };
+    health.finish_recovery();
+    send(&SceneEvent::RendererRestored {
+        backend: backend_name(),
+        adapter: &adapter.name,
+    });
+    // The surfaces and pipelines are new and nothing on screen has changed,
+    // so the loop would otherwise wait for input before drawing.
+    wake();
+}
+
 /// Report the renderer's actual adapter once it exists. Bevy installs this
 /// resource in the main world after its asynchronous renderer setup finishes.
 fn emit_scene_ready(
@@ -1451,11 +1616,7 @@ fn emit_scene_ready(
     }
     let Some(adapter) = adapter else { return };
     send(&SceneEvent::SceneReady {
-        backend: if cfg!(feature = "webgpu") {
-            "webgpu"
-        } else {
-            "webgl2"
-        },
+        backend: backend_name(),
         adapter: &adapter.name,
         software: request.software,
         detail: opts.detail.as_str(),
@@ -1749,6 +1910,25 @@ fn emit_pointer_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuild_request_asks_for_the_next_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<RendererHealth>();
+        world.init_resource::<Messages<bevy::window::RequestRedraw>>();
+        let redraws = |world: &World| {
+            world
+                .resource::<Messages<bevy::window::RequestRedraw>>()
+                .len()
+        };
+        world.run_system_once(take_recovery).unwrap();
+        assert_eq!(redraws(&world), 0, "nothing asked, nothing drawn");
+        RECOVER.store(true, Ordering::SeqCst);
+        world.run_system_once(take_recovery).unwrap();
+        assert_eq!(redraws(&world), 1);
+        assert!(!RECOVER.load(Ordering::SeqCst), "taken once");
+    }
 
     #[test]
     fn automatic_detail_waits_for_actual_adapter_and_resolves_once() {

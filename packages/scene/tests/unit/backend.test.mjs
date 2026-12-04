@@ -239,3 +239,25 @@ test("detail stays an actual renderer report when a probe gives no adapter name"
   handle.onEvent((event) => events.push(event));
   assert.equal(events[0].detail, "reduced");
 });
+
+test("a renderer stop is replayed to a later handler until a rebuild arrives", async (t) => {
+  browser(t, hardware());
+  const wasm = module("webgpu");
+  let recovered = 0;
+  wasm.recover_renderer = () => { recovered += 1; };
+  const handle = await start(new Canvas(), {}, replacement([]), async () => wasm);
+  const lost = { type: "rendererLost", reason: "deviceLost", message: "destroyed" };
+  wasm.emit(lost);
+
+  const during = [];
+  handle.onEvent((event) => during.push(event));
+  assert.deepEqual(during, [ready("webgpu"), lost]);
+
+  handle.recoverRenderer();
+  assert.equal(recovered, 1);
+  wasm.emit({ type: "rendererRestored", backend: "webgpu", adapter: "Real GPU" });
+
+  const after = [];
+  handle.onEvent((event) => after.push(event));
+  assert.deepEqual(after, [ready("webgpu")]);
+});
