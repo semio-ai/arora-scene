@@ -239,7 +239,7 @@ dependencies = [
 [[package]]
 name = "arora-import"
 version = "0.1.1"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=97ea70e0e90b5ec03d3c825aff815710aa8defcc#97ea70e0e90b5ec03d3c825aff815710aa8defcc"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=08db64fba074ef256e45689b2fec824218c58318#08db64fba074ef256e45689b2fec824218c58318"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -273,6 +273,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "vizij-face-layer",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -280,7 +281,7 @@ dependencies = [
 [[package]]
 name = "arora-visuals"
 version = "0.1.0"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=97ea70e0e90b5ec03d3c825aff815710aa8defcc#97ea70e0e90b5ec03d3c825aff815710aa8defcc"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=08db64fba074ef256e45689b2fec824218c58318#08db64fba074ef256e45689b2fec824218c58318"
 dependencies = [
  "anyhow",
  "bevy",
@@ -5317,6 +5318,18 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vizij-face-layer"
+version = "0.1.0"
+source = "git+https://github.com/vizij-ai/vizij-rs?rev=ad920d431279072723b1d1d81dd156c7009bd4e8#ad920d431279072723b1d1d81dd156c7009bd4e8"
+dependencies = [
+ "anyhow",
+ "arora-visuals",
+ "bevy",
+ "log",
+ "serde_json",
+]
 
 [[package]]
 name = "walkdir"

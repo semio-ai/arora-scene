@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
-import { mountScene, unmountScene, type SceneHandle } from "./load";
+import { mountScene, unmountScene, wasLoadRetired, wasLoadRefused, type SceneHandle } from "./load";
+import { RobotRequests } from "./robot-requests";
 import type { Backend, Pose, Repair, SceneEvent, SceneOptions } from "./types";
 
 /** A robot `<Scene>` shows in one instance. */
@@ -63,6 +64,7 @@ export function Scene({
 }: SceneProps) {
   const container = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<SceneHandle>();
+  const requests = useRef(new RobotRequests(wasLoadRetired, wasLoadRefused));
 
   // Read at mount: a running scene does not restart for new props.
   const first = useRef({ options, backend, onReady, onError });
@@ -81,6 +83,7 @@ export function Scene({
     );
     return () => {
       shown = false;
+      requests.current.retire();
       unmountScene(el);
     };
   }, []);
@@ -100,33 +103,10 @@ export function Scene({
   // left. A robot that cannot
   // be read or loaded reaches `onError`, the instance's old robot kept; the
   // same key is not tried again.
-  const asked = useRef(new Map<string, string>());
   useEffect(() => {
-    if (!scene || !owns(scene)) return;
-    const wanted = robots ?? {};
-    for (const [id, robot] of Object.entries(wanted)) {
-      if (asked.current.get(id) === robot.key) continue;
-      asked.current.set(id, robot.key);
-      scene
-        .load(id, robot.glb, {
-          key: robot.key,
-          pose: robot.pose,
-          repair: robot.repair,
-        })
-        .catch((error: unknown) =>
-          onError ? onError(error) : console.error(error),
-        );
-    }
-    const stale = new Set(asked.current.keys());
-    if (robots)
-      for (const id of [...scene.robots.keys(), ...scene.loading])
-        stale.add(id);
-    for (const id of stale) {
-      if (Object.hasOwn(wanted, id)) continue;
-      asked.current.delete(id);
-      scene.unload(id);
-    }
-  }, [scene, robots, onError]);
+    if (!scene) return;
+    requests.current.sync(scene, robots, () => owns(scene), onError, onEvent);
+  }, [scene, robots, onError, onEvent]);
 
   // Events go to the `<Scene>` showing the scene, and only while it does: a
   // parked scene, or one another `<Scene>` has taken, must not call into this

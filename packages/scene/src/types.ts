@@ -1,19 +1,31 @@
 /** Which GPU interface a scene draws with. */
 export type Backend = "webgpu" | "webgl2";
 
+/** The amount of rendering work chosen when a scene starts. */
+export type Detail = "full" | "reduced";
+
+/** A current screen's confirmed source; undefined when the screen is absent. */
+export interface ScreenState {
+  source: "face" | "image" | "none";
+  face: string | null;
+}
+
 /**
  * How a scene starts. Every field is optional. The theme, environment and
- * active area can be changed later through the handle.
+ * active area and camera inertia can be changed later through the handle.
  */
 export interface SceneOptions {
+  /** Fixed at mount. Automatic uses reduced on software and full otherwise. */
+  detail?: Detail;
   /** Cast shadows. On unless turned off. */
   shadows?: boolean;
   theme?: "dark" | "light";
   /**
-   * `"sky"` shows a sky, with an aurora under the dark theme; `"plain"` (the
-   * default) is the ground colour all the way up.
+   * `"sky"` shows a sky, with an aurora under the dark theme; `"stillSky"`
+   * holds that aurora at time zero. `"plain"` (the default) is the ground
+   * colour all the way up.
    */
-  environment?: "plain" | "sky";
+  environment?: "plain" | "sky" | "stillSky";
   /**
    * The part of the canvas left visible beside the host's panels,
    * `[x, y, width, height]` in CSS pixels. The camera frames the robots in
@@ -26,8 +38,30 @@ export interface SceneOptions {
   pitch?: number;
   /** The camera's starting yaw about the model, in radians. */
   angle?: number;
+  /** Let camera motion slow to a stop after its input ends. Off when absent. */
+  inertia?: boolean;
+  /**
+   * Draw a held transform control's readings beside it, fixed at mount. On
+   * when absent; a page that draws its own tooltip from the overlay's
+   * `pointer` turns it off.
+   */
+  readout?: boolean;
   /** Show what sinks below the floor through it. Not shown when absent. */
   belowFloor?: BelowFloorOptions;
+  /**
+   * The floor's colour under each theme, as CSS hex colours (`"#1e1e1e"`),
+   * fixed at mount. A page sets it to match what surrounds the canvas, so
+   * nothing changes colour when the scene appears. The scene's own where
+   * absent; under the dark theme it must stay darker than the sky above the
+   * hills, about `#282828`, for the hills to show.
+   */
+  ground?: { dark?: string; light?: string };
+  /**
+   * The aurora's three colours as CSS hex colours, from its lower edge up,
+   * fixed at mount. The aurora shows in the dark theme's sky only. The
+   * scene's own where absent.
+   */
+  aurora?: { colors?: [string, string, string] };
 }
 
 /**
@@ -175,6 +209,13 @@ export type Control =
       /** The X, Y and Z handles' CSS hex colours; red, green, blue when absent. */
       colors?: [string, string, string];
       /**
+       * The X, Y and Z rings' CSS hex colours, where they are not their axes':
+       * a ring turns about its axis while its arrow and square move along it,
+       * so a host colouring each handle by the value it edits can colour the
+       * rings apart. Each ring in its axis's colour when absent.
+       */
+      ringColors?: [string, string, string];
+      /**
        * Turns each arrow, with its square and ball, to the side of its axis
        * facing the camera. Absent, they stay on the positive side, so each
        * arrow shows which way its axis runs.
@@ -291,7 +332,7 @@ export type ControlCommand =
     }
   /**
    * Changes a control in place: a joint control's `color`, a transform
-   * control's `colors`, `local` and `faceViewer`, and for either `size`,
+   * control's `colors`, `ringColors`, `local` and `faceViewer`, and for either `size`,
    * `opacity` and `interactive`. What is absent stays as it is.
    */
   | {
@@ -299,6 +340,8 @@ export type ControlCommand =
       key: string;
       color?: string;
       colors?: [string, string, string];
+      /** A transform control's rings' colours from now on; send their axes' colours to undo. */
+      ringColors?: [string, string, string];
       local?: boolean;
       faceViewer?: boolean;
       size?: ControlSize;
@@ -329,8 +372,8 @@ export type ControlCommand =
  * The modifier keys held, as the host has them. The scene cannot read them
  * itself: its canvas sees keys only while it has focus. So the host passes
  * them in (`scene.setModifiers`), from its own pointer and keyboard events.
- * The scene gives them no meaning: it stamps them on each `control` event
- * for the driver to act on.
+ * The scene gives them no meaning: it stamps them on each `control` and
+ * `pick` event for the driver to act on.
  */
 export interface Modifiers {
   alt: boolean;
@@ -374,15 +417,57 @@ export interface ControlEvent {
   scale?: [number, number, number];
 }
 
+/**
+ * Why a renderer stopped: its GPU device was lost, or the GPU reported an
+ * out-of-memory, validation or internal error about the scene's work.
+ */
+export type RendererLossReason = "deviceLost" | "outOfMemory" | "validation" | "internal";
+
 /** Something the scene reports, by its `type`. */
 export type SceneEvent =
+  /** The face has indexed its animatables; this does not claim GPU pixels. */
+  | { type: "faceLoaded"; face: string; animatables: { id: string; name: string }[] }
+  | { type: "faceLoadFailed"; face: string; error: string }
+  /** The renderer has started, once per mount; replayed to a newly set handler. */
+  | {
+      type: "sceneReady";
+      backend: Backend;
+      adapter: string;
+      software: boolean;
+      detail: Detail;
+      fellBack?: string;
+    }
+  /**
+   * The renderer stopped, and the canvas keeps its last frame: the GPU
+   * device was lost (`deviceLost`: a browser destroys a background tab's
+   * device to reclaim memory), or the GPU rejected the scene's work. The
+   * scene keeps running, drawing nothing, until the page asks for a rebuild
+   * (`scene.recoverRenderer`). Sent once per stop.
+   */
+  | { type: "rendererLost"; reason: RendererLossReason; message: string }
+  /** A rebuilt renderer has its new device, and draws from the next frame. */
+  | { type: "rendererRestored"; backend: Backend; adapter: string }
   /** Sent each frame the overlay changed. */
   | ({ type: "overlay" } & OverlayFrame)
   /**
    * A click on a robot, by its instance: the element under it, or `null` for
-   * a click that hit no element.
+   * a click that hit no element. `path` is its root-first chain of element
+   * ids, empty for a miss; `modifiers` are what the host last set.
    */
-  | { type: "pick"; instance: string; element: string | null }
+  | {
+      type: "pick";
+      instance: string;
+      element: string | null;
+      path: string[];
+      modifiers: Modifiers;
+    }
+  /** The element under the pointer changed; sent at most once per frame. */
+  | {
+      type: "hover";
+      instance: string | null;
+      element: string | null;
+      path: string[];
+    }
   /** A drag on a control the driver added. */
   | ({ type: "control" } & ControlEvent)
   /**
@@ -466,9 +551,18 @@ export interface Issue {
 export interface ShownRobot {
   instance: string;
   key?: string;
+  /**
+   * The size its joint rings take from its bounds, for the other controls a
+   * host hangs on this robot (a target's handles) so they match. Absent
+   * without bounds, and for a model with no robot root (no `RobotData`),
+   * which has no joints, rig or elements for a control to be hung on.
+   */
+  controlSize?: ControlSize;
   joints: Joint[];
-  /** Each element's id with the name its author gave it, `""` where unnamed. */
-  elements: { id: string; name: string }[];
+  /** Each element's authored name (`""` if unnamed) and parent id (`null` for a root). */
+  elements: { id: string; name: string; parent: string | null }[];
+  /** Screens in element order, with dimensions in pixels. Empty when none. */
+  screens: { element: string; width: number; height: number }[];
   /** What its GLB had that a repair fixes; empty for a clean GLB. */
   issues: Issue[];
 }
@@ -525,3 +619,8 @@ export interface GhostOptions {
    */
   depth?: "overEverything" | "tested";
 }
+
+/** Content assigned once to an element of an instance, retained across swaps. */
+export type Mount =
+  | { element: string; face: string }
+  | { element: string; instance: string };

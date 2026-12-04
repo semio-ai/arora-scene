@@ -46,3 +46,19 @@ jobs:
             cargo clippy --locked -p arora-scene-wasm --target wasm32-unknown-unknown \
               --features "$features" -- -D warnings
           done
+
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/scene
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/scene/package-lock.json
+      - run: npm ci
+      - run: npm test

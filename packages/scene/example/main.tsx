@@ -157,7 +157,12 @@ function Running({ robot: first }: { robot: Robot }) {
   const note = (line: string) => setLog((l) => [line, ...l].slice(0, 8));
 
   const onEvent = useCallback((event: SceneEvent) => {
+    if (event.type === "sceneReady")
+      return note(
+        `${event.backend}: ${event.adapter || "adapter not reported"}, ${event.detail}${event.software ? " (software)" : ""}`,
+      );
     if (event.type === "overlay") return setOverlay(event);
+    if (event.type === "hover") return;
     if (event.type === "pick")
       return note(`pick ${event.instance} ${event.element ?? "(no element)"}`);
     if (event.type === "loaded") {
@@ -193,6 +198,7 @@ function Running({ robot: first }: { robot: Robot }) {
           event.handle,
         )} at ${event.position.map((v) => Math.round(v)).join(",")}`,
       );
+    if (event.type !== "control") return;
     const scene = sceneRef.current;
     if (event.phase !== "move") {
       const held = Object.entries(event.modifiers)

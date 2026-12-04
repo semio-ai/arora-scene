@@ -7,10 +7,12 @@ import type {
   GhostOptions,
   Issue,
   Modifiers,
+  Mount,
   Pose,
   Repair,
   SceneEvent,
   SceneOptions,
+  ScreenState,
   ShownRobot,
 } from "./types";
 
@@ -21,10 +23,20 @@ interface Module {
   load: (instance: string, glb: Uint8Array, options: string) => void;
   annotate: (command: string) => void;
   unload: (instance: string) => void;
+  // Render-only face calls and confirmed reads.
+  load_face: (face: string, glb: Uint8Array) => void;
+  unload_face: (face: string) => void;
+  face_value: (face: string, target: string, feature: string) => FeatureValue | undefined;
   set_pose: (instance: string, pose: string) => void;
   set_selection: (instance: string, elements: string[]) => void;
   set_ghost: (instance: string, options: string) => void;
+  // Screen image calls.
+  set_screen_image: (instance: string, element: string, width: number, height: number, rgba: Uint8Array) => void;
+  clear_screen_image: (instance: string, element: string) => void;
+  screen_state: (instance: string, element: string) => ScreenState | undefined;
+  set_mounts: (instance: string, mounts: string) => void;
   frame: (instances: string[]) => void;
+  set_inertia: (on: boolean) => void;
   set_theme: (theme: string) => void;
   set_environment: (environment: string) => void;
   set_below_floor: (options: string) => void;
@@ -37,6 +49,7 @@ interface Module {
   ) => void;
   control: (command: string) => void;
   cancel_drag: () => void;
+  recover_renderer: () => void;
   set_modifiers: (
     alt: boolean,
     shift: boolean,
@@ -54,21 +67,88 @@ const modules: Record<Backend, () => Promise<Module>> = {
   webgl2: () => import("../wasm/webgl2/arora_scene_wasm.js") as Promise<Module>,
 };
 
-/**
- * WebGPU when the browser can give it an adapter, WebGL2 otherwise. An
- * exposed `navigator.gpu` is not enough: a browser can expose the API and
- * still have no adapter for this device.
- */
-export async function chooseBackend(): Promise<Backend> {
-  const gpu = (
-    navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }
-  ).gpu;
-  if (!gpu) return "webgl2";
+/** One startup attempt, including what the browser reports about its adapter. */
+interface BackendProbe {
+  backend: Backend;
+  adapter: string;
+  software: boolean;
+  fellBack?: string;
+}
+
+interface GPUAdapter {
+  info?: {
+    description?: string;
+    vendor?: string;
+    architecture?: string;
+    device?: string;
+    isFallbackAdapter?: boolean;
+  };
+  isFallbackAdapter?: boolean;
+}
+
+const START_TIMEOUT = 15_000;
+const SOFTWARE_ADAPTER = /swiftshader|llvmpipe|softpipe|software/i;
+type SceneReadyEvent = Extract<SceneEvent, { type: "sceneReady" }>;
+
+function webglProbe(): BackendProbe {
+  let adapter = "";
   try {
-    return (await gpu.requestAdapter()) ? "webgpu" : "webgl2";
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2");
+    if (gl) {
+      const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      if (debug) adapter = String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) ?? "");
+      // This context is a probe only, never the canvas the renderer mounts.
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
   } catch {
-    return "webgl2";
+    // Browsers may hide renderer information. An empty name means unknown.
   }
+  return { backend: "webgl2", adapter, software: SOFTWARE_ADAPTER.test(adapter) };
+}
+
+async function probeBackend(asked?: Backend): Promise<BackendProbe> {
+  if (asked === "webgl2") return webglProbe();
+  const gpu = (navigator as Navigator & {
+    gpu?: { requestAdapter(): Promise<GPUAdapter | null> };
+  }).gpu;
+  let fellBack = "WebGPU is not available";
+  if (gpu) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const adapter = await Promise.race([
+        gpu.requestAdapter(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("WebGPU adapter probe timed out after 15 s")),
+            START_TIMEOUT,
+          );
+        }),
+      ]);
+      if (adapter) {
+        const info = adapter.info;
+        const name = info?.description ||
+          [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(" ");
+        const software = adapter.isFallbackAdapter === true ||
+          info?.isFallbackAdapter === true || SOFTWARE_ADAPTER.test(name);
+        if (!software || asked === "webgpu")
+          return { backend: "webgpu", adapter: name, software };
+        fellBack = "WebGPU offered only a software adapter";
+      } else fellBack = "WebGPU offered no adapter";
+    } catch (error) {
+      fellBack = `WebGPU adapter probe failed: ${String(error)}`;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (asked === "webgpu")
+    return { backend: "webgpu", adapter: "", software: false };
+  return { ...webglProbe(), fellBack };
+}
+
+/** Hardware WebGPU first; WebGL 2 when WebGPU is unavailable or software-only. */
+export async function chooseBackend(): Promise<Backend> {
+  return (await probeBackend()).backend;
 }
 
 /** How a robot is loaded into an instance. */
@@ -101,12 +181,12 @@ export interface LoadOptions {
  * it, rejects with a plain `Error`: nothing about its GLB went wrong.
  */
 export class LoadError extends Error {
-  constructor(
-    message: string,
-    readonly issues: Issue[],
-  ) {
+  readonly issues: Issue[];
+
+  constructor(message: string, issues: Issue[]) {
     super(message);
     this.name = "LoadError";
+    this.issues = issues;
   }
 }
 
@@ -134,6 +214,12 @@ export interface SceneHandle {
    * still loading into it, whose promise rejects.
    */
   unload(instance: string): void;
+  /** Loads a render-only face into the shared face/instance namespace. */
+  loadFace(face: string, glb: Uint8Array): Promise<void>;
+  /** Releases the face and rejects any of its unfinished loads. */
+  unloadFace(face: string): void;
+  /** What the layer actually received; never queues a request. */
+  faceValue(face: string, target: string, feature?: string): FeatureValue | undefined;
   /** Moves the robot in `instance`: Z up, in metres. */
   setPose(instance: string, pose: Pose): void;
   /**
@@ -149,6 +235,19 @@ export interface SceneHandle {
    * a falling `opacity`.
    */
   setGhost(instance: string, ghost: GhostOptions | null): void;
+  /** Supplies external pixels, stretched to the screen, until cleared with
+   * null. Kept across a model swap; dropped on unload. A ghost stays ghosted.
+   * Unknown instances or elements are logged and ignored. */
+  setScreenImage(instance: string, element: string, image: ImageBitmap | ImageData | null): void;
+  /** Reads the last scene frame without queuing a request; undefined for an
+   * absent screen. Supplied images take precedence over mounted faces. */
+  screenState(instance: string, element: string): ScreenState | undefined;
+  /**
+   * Sets mounts once for this instance. Face mounts wait for both ends to
+   * load, survive a swap, and are dropped on unload. To change the list,
+   * unload and reload the instance. Instance mounts are logged and ignored.
+   */
+  setMounts(instance: string, mounts: Mount[]): void;
   /**
    * Writes a value to the robot in `instance`.
    *
@@ -165,9 +264,8 @@ export interface SceneHandle {
    *
    * Without one, `target` is an animatable's id as the robot's `RobotData`
    * declares it, which carries its own feature (a joint's value among them).
-   * A face has no such form: its animatables are its device's outputs, which
-   * the device writes. A robot's have no device behind them in the scene, so
-   * the page writes them here.
+   * A face loaded with loadFace accepts the same animatable form. The host
+   * writes both robot and face values here; no device or runtime runs them.
    *
    * A feature the element lacks, or a value of the wrong shape for it,
    * changes nothing. Drawn in the next frame; for a robot still loading, in
@@ -200,6 +298,19 @@ export interface SceneHandle {
    */
   cancelDrag(): void;
   /**
+   * Rebuilds the renderer after a `rendererLost` event, from a new adapter
+   * and device, keeping every robot, control, selection and the camera. A
+   * `rendererRestored` event says the new device has arrived. Does nothing
+   * while the renderer draws.
+   *
+   * Call it only once the page is visible and `navigator.gpu` gives a
+   * hardware adapter again (for the WebGL 2 backend, once the canvas's
+   * context is restored): a rebuild the browser has no adapter for fails
+   * inside the renderer's setup, which ends the scene for the life of the
+   * page.
+   */
+  recoverRenderer(): void;
+  /**
    * Says which modifier keys are held, for the scene to stamp on each
    * `control` event from the next frame on, until called again. Pass the
    * state from the page's own pointer events (`altKey`, `shiftKey`,
@@ -230,6 +341,8 @@ export interface SceneHandle {
    * asked.
    */
   frame(instances?: string[]): void;
+  /** Let camera motion slow to a stop after the input ends, or stop with it. */
+  setInertia(on: boolean): void;
   setTheme(theme: NonNullable<SceneOptions["theme"]>): void;
   setEnvironment(environment: NonNullable<SceneOptions["environment"]>): void;
   /**
@@ -244,7 +357,10 @@ export interface SceneHandle {
    * and `undefined` gives the whole canvas back at once.
    */
   setActiveArea(area: SceneOptions["activeArea"]): void;
-  /** Sets where the scene's events go, replacing any earlier handler. */
+  /**
+   * Sets where the scene's events go, replacing any earlier handler, and
+   * delivers the confirmed sceneReady snapshot immediately.
+   */
   onEvent(handler: (event: SceneEvent) => void): void;
 }
 
@@ -258,6 +374,27 @@ interface Pending {
   reject: (error: Error) => void;
   /** Its instance was unloaded after it was asked for. */
   unloaded?: true;
+  /** A later load or unload intentionally ended this request. */
+  retired?: true;
+}
+
+const loadRequests = new WeakMap<Promise<void>, Pending>();
+const refusedLoads = new WeakSet<Promise<void>>();
+
+function refuseLoad(error: unknown): Promise<void> {
+  const request = Promise.reject<void>(error);
+  refusedLoads.add(request);
+  return request;
+}
+
+/** @internal A robot load refused before it entered the renderer's queue. */
+export function wasLoadRefused(request: Promise<void>): boolean {
+  return refusedLoads.has(request);
+}
+
+/** @internal Whether a robot load ended by a later request, not a model error. */
+export function wasLoadRetired(request: Promise<void>): boolean {
+  return loadRequests.get(request)?.retired === true;
 }
 
 /** What the package knows of one instance. */
@@ -303,22 +440,31 @@ function parking(): HTMLElement {
  * Shows the page's scene in `container`, starting it, empty, with `options`
  * if it is not running; later calls move the running scene into their
  * container, and their `options` are ignored. Robots are loaded through the
- * handle.
+ * handle. Resolves after sceneReady; rejects if neither backend starts.
  */
 export function mountScene(
   container: HTMLElement,
   options: SceneOptions & { backend?: Backend } = {},
 ): Promise<SceneHandle> {
   if (!running) {
-    const canvas = document.createElement("canvas");
+    let canvas = document.createElement("canvas");
     canvas.id = "semio-scene";
     canvas.style.cssText =
       "display:block;width:100%;height:100%;outline:none;touch-action:none";
     container.append(canvas);
-    const handle = start(canvas, options);
+    const handle = start(canvas, options, (previous) => {
+      const replacement = document.createElement("canvas");
+      replacement.id = "semio-scene";
+      replacement.style.cssText = previous.style.cssText;
+      previous.replaceWith(replacement);
+      canvas = replacement;
+      if (running?.handle === handle) running.canvas = replacement;
+      return replacement;
+    });
     running = { canvas, handle };
-    // A start that fails (a module that did not download, options the scene
-    // refused) never reached the event loop, so the next call may try again.
+    // Drop a failed start so a transient download or options error can be
+    // retried. A backend that already started winit's event loop cannot be
+    // mounted again on this page; a post-mount failure needs a page reload.
     handle.catch(() => {
       if (running?.handle !== handle) return;
       canvas.remove();
@@ -339,23 +485,90 @@ export function unmountScene(container: HTMLElement): void {
     parking().append(running.canvas);
 }
 
-async function start(
+/**
+ * @internal Startup accepts a module loader so its failure paths can be
+ * checked without a GPU.
+ */
+export async function start(
   canvas: HTMLCanvasElement,
   { backend: asked, ...options }: SceneOptions & { backend?: Backend },
+  replaceCanvas: (previous: HTMLCanvasElement) => HTMLCanvasElement,
+  loadModule: (backend: Backend) => Promise<Module> = (backend) => modules[backend](),
 ): Promise<SceneHandle> {
-  const backend = asked ?? (await chooseBackend());
-  const wasm = await modules[backend]();
-  await wasm.default();
-  try {
-    wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify(options));
-  } catch (error) {
-    // winit hands the event loop to the browser by throwing, on purpose, once
-    // the scene is running. Anything else is a real failure.
-    if (!String(error).includes("Using exceptions for control flow"))
+  let probe = await probeBackend(asked);
+  const boot = async (attempt: BackendProbe) => {
+    const wasm = await loadModule(attempt.backend);
+    await wasm.default();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const ready = new Promise<SceneReadyEvent>((resolve, reject) => {
+      timeout = setTimeout(
+        () => reject(new Error(`${attempt.backend} sent no sceneReady within 15 s`)),
+        START_TIMEOUT,
+      );
+      // Installed before mount: a renderer may confirm its adapter immediately.
+      wasm.set_event_handler((event) => {
+        if (event.type !== "sceneReady") return;
+        resolve({
+          ...event,
+          backend: attempt.backend,
+          adapter: event.adapter || attempt.adapter,
+          software: event.software || attempt.software,
+          ...(attempt.fellBack === undefined ? {} : { fellBack: attempt.fellBack }),
+        });
+      });
+    });
+    try {
+      try {
+        // Retain the explicit detail request. Rust resolves automatic from its
+        // actual adapter plus a browser-reported fallback adapter flag.
+        wasm.mount(`#${CSS.escape(canvas.id)}`, JSON.stringify({
+          ...options,
+          softwareAdapter: attempt.software,
+        }));
+      } catch (error) {
+        // winit hands its event loop to the browser with this exception.
+        if (!String(error).includes("Using exceptions for control flow")) throw error;
+      }
+      const confirmed = await ready;
+      if (attempt.backend === "webgpu" && confirmed.software && asked !== "webgpu")
+        throw new Error("WebGPU started with a software adapter");
+      return { wasm, ready: confirmed };
+    } catch (error) {
+      // A late event from an abandoned backend must not reach the new scene.
+      wasm.set_event_handler(() => {});
       throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  let started;
+  try {
+    started = await boot(probe);
+  } catch (error) {
+    if (probe.backend !== "webgpu") throw error;
+    canvas = replaceCanvas(canvas);
+    probe = { ...webglProbe(), fellBack: `WebGPU startup failed: ${String(error)}` };
+    try {
+      started = await boot(probe);
+    } catch (fallbackError) {
+      throw new AggregateError(
+        [error, fallbackError],
+        "Neither WebGPU nor WebGL 2 could start the scene",
+      );
+    }
   }
+  const { wasm, ready: sceneReady } = started;
+  const backend = probe.backend;
   const instances = new Map<string, Instance>();
   const robots = new Map<string, ShownRobot>();
+  const robotIds = new Set<string>();
+  const faceIds = new Set<string>();
+  const faces = new Map<string, { loaded: boolean; pending: Pending[] }>();
+  const face = (id: string) => {
+    let held = faces.get(id);
+    if (!held) { held = { loaded: false, pending: [] }; faces.set(id, held); }
+    return held;
+  };
   const instance = (id: string): Instance => {
     let held = instances.get(id);
     if (!held) {
@@ -368,6 +581,10 @@ async function start(
   // last press other than the primary's was (see the listeners below).
   let overControl = false;
   let pressedOnControl = false;
+  // The renderer's stop not yet followed by a rebuild, replayed to a handler
+  // set while it lasts: a host remounting its view mid-outage must still
+  // hear that nothing is drawing.
+  let lost: Extract<SceneEvent, { type: "rendererLost" }> | undefined;
   // Every handler the page sets goes through this, so each load is settled
   // whether or not the page listens. An instance's outcomes arrive in the
   // order its loads were asked for, so each settles the oldest still waiting.
@@ -375,9 +592,24 @@ async function start(
     (handler?: (event: SceneEvent) => void) => (event: SceneEvent) => {
       if (event.type === "overlay")
         overControl = event.pointer !== null && !event.pointer.held;
+      if (event.type === "rendererLost") lost = event;
+      if (event.type === "rendererRestored") lost = undefined;
+      if (event.type === "faceLoaded" || event.type === "faceLoadFailed") {
+        const held = face(event.face);
+        const settled = held.pending.shift();
+        if (!settled?.unloaded) {
+          if (event.type === "faceLoaded") { held.loaded = true; settled?.resolve(); }
+          else settled?.reject(new Error(event.error));
+        }
+        if (!held.loaded && !held.pending.some(waiting => !waiting.unloaded)) faceIds.delete(event.face);
+      }
       if (event.type === "loaded" || event.type === "loadFailed") {
         const held = instance(event.instance);
         const settled = held.pending.shift();
+        if (
+          settled && event.type === "loadFailed" &&
+          (event.reason === "replaced" || event.reason === "unloaded")
+        ) settled.retired = true;
         // A load whose instance was unloaded since is answered already, and
         // what it loaded is going: the scene takes it away next frame.
         if (settled?.unloaded) {
@@ -401,6 +633,7 @@ async function start(
         // loading — said before the handler hears of it, as the robot is.
         if (!held.pending.some((waiting) => !waiting.unloaded))
           held.loading = undefined;
+        if (!held.robot && !held.pending.some(waiting => !waiting.unloaded)) robotIds.delete(event.instance);
       }
       handler?.(event);
     };
@@ -467,6 +700,9 @@ async function start(
     cancelDrag() {
       wasm.cancel_drag();
     },
+    recoverRenderer() {
+      wasm.recover_renderer();
+    },
     setModifiers({ alt, shift, meta, ctrl }) {
       wasm.set_modifiers(alt, shift, meta, ctrl);
     },
@@ -479,8 +715,37 @@ async function start(
     setGhost(id, ghost) {
       wasm.set_ghost(id, ghost ? JSON.stringify(ghost) : "");
     },
+    // Screen image calls.
+    setScreenImage(id, element, image) {
+      if (image === null) {
+        wasm.clear_screen_image(id, element);
+        return;
+      }
+      let pixels: ImageData;
+      if (image instanceof ImageData) pixels = image;
+      else {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("a 2D canvas is required to read a screen image");
+        context.drawImage(image, 0, 0);
+        pixels = context.getImageData(0, 0, image.width, image.height);
+      }
+      wasm.set_screen_image(id, element, pixels.width, pixels.height,
+        new Uint8Array(pixels.data.buffer, pixels.data.byteOffset, pixels.data.byteLength));
+    },
+    screenState(id, element) {
+      return wasm.screen_state(id, element);
+    },
+    setMounts(id, mounts) {
+      wasm.set_mounts(id, JSON.stringify(mounts));
+    },
     frame(ids = []) {
       wasm.frame(ids);
+    },
+    setInertia(on) {
+      wasm.set_inertia(on);
     },
     setTheme(theme) {
       wasm.set_theme(theme);
@@ -494,7 +759,27 @@ async function start(
     setActiveArea(area) {
       wasm.set_active_area(Float32Array.from(area ?? []));
     },
+    loadFace(id, glb) {
+      if (robotIds.has(id)) return Promise.reject(new Error(`${id} already names a robot instance`));
+      try { wasm.load_face(id, glb); } catch (error) { return Promise.reject(error); }
+      faceIds.add(id);
+      return new Promise<void>((resolve, reject) => face(id).pending.push({ resolve, reject }));
+    },
+    unloadFace(id) {
+      wasm.unload_face(id);
+      faceIds.delete(id);
+      const held = faces.get(id);
+      if (!held) return;
+      held.loaded = false;
+      for (const waiting of held.pending) {
+        if (waiting.unloaded) continue;
+        waiting.reject(new Error("its face was unloaded"));
+        waiting.unloaded = true;
+      }
+    },
+    faceValue(id, target, feature) { return wasm.face_value(id, target, feature ?? ""); },
     unload(id) {
+      robotIds.delete(id);
       robots.delete(id);
       wasm.unload(id);
       const held = instances.get(id);
@@ -506,11 +791,13 @@ async function start(
       // answer, so a load asked for after this one settles on its own.
       for (const waiting of held.pending) {
         if (waiting.unloaded) continue;
+        waiting.retired = true;
         waiting.reject(new Error("its instance was unloaded"));
         waiting.unloaded = true;
       }
     },
     load(id, glb, { key, pose, repair } = {}) {
+      if (faceIds.has(id)) return refuseLoad(new Error(`${id} already names a face`));
       const held = instance(id);
       // Compared with the robot last asked for, not only the one showing: a
       // request for the robot showing while another loads must replace that
@@ -527,15 +814,18 @@ async function start(
       } catch (error) {
         // Refused at once: what the GLB had comes with the refusal.
         const issues = (error as { issues?: Issue[] } | null)?.issues;
-        return Promise.reject(
+        return refuseLoad(
           Array.isArray(issues)
             ? new LoadError(String((error as Error).message), issues)
             : error,
         );
       }
-      const settled = new Promise<void>((resolve, reject) =>
-        held.pending.push({ key, resolve, reject }),
-      );
+      robotIds.add(id);
+      let request!: Pending;
+      const settled = new Promise<void>((resolve, reject) => {
+        request = { key, resolve, reject };
+        held.pending.push(request);
+      });
       const loading = {
         key,
         done: settled.finally(() => {
@@ -543,10 +833,19 @@ async function start(
         }),
       };
       held.loading = loading;
+      loadRequests.set(loading.done, request);
       return loading.done;
     },
     onEvent(handler) {
       wasm.set_event_handler(dispatch(handler));
+      // mountScene resolves after readiness, so a host subscribes afterwards.
+      // Replay that confirmed snapshot without asking the renderer to emit twice.
+      try {
+        handler(sceneReady);
+        if (lost) handler(lost);
+      } catch (error) {
+        console.error(error);
+      }
     },
   };
 }

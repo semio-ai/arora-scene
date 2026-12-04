@@ -22,12 +22,16 @@
 pub mod aurora;
 pub mod controls;
 pub mod ghosts;
+pub mod hidden;
 pub mod instance;
 pub mod joints;
+pub mod mounts;
 pub mod ready;
 pub mod redraw;
+pub mod renderer;
 pub mod robot;
 pub mod robots;
+pub mod screens;
 pub mod stage;
 pub mod toggles;
 #[cfg(feature = "test_window")]
@@ -48,7 +52,7 @@ use arora_visuals::camera_input::{CameraBindings, CameraFloor, CameraInputPlugin
 use arora_visuals::ghost::{Ghost, GhostLook};
 use arora_visuals::instance::InstanceSystems;
 use arora_visuals::joint_gizmo::{JointGizmo, JointMotion};
-use arora_visuals::outline::OutlineOverlay;
+use arora_visuals::outline::{OutlineOverlay, OutlineSamples, OutlineView};
 use arora_visuals::overlay::{GizmoKind, Overlay, OverlayPlugin};
 use arora_visuals::transform_gizmo::{
     GizmoPart, GizmoSpace, TransformGizmo, TransformGizmoPlugin, TransformMode, TransformModes,
@@ -58,6 +62,29 @@ use bevy::camera_controller::pan_orbit_camera::extensions::look_to::LookToTrigge
 use bevy::camera_controller::pan_orbit_camera::prelude::{OrbitConstraint, PanOrbitCamera};
 use bevy::math::DVec3;
 
+/// Rendering work selected once when a scene starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    #[default]
+    Full,
+    Reduced,
+}
+
+impl Detail {
+    /// An explicit request wins; automatic uses reduced work on software.
+    pub fn resolve(requested: Option<Self>, software: bool) -> Self {
+        requested.unwrap_or(if software { Self::Reduced } else { Self::Full })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Reduced => "reduced",
+        }
+    }
+}
+
 /// How the scene draws, independent of how a host chose it.
 ///
 /// Deliberately not the CLI. A wasm host has no flags, and a measurement
@@ -66,6 +93,8 @@ use bevy::math::DVec3;
 /// rather than a setting it declares.
 #[derive(Resource, Clone)]
 pub struct SceneOptions {
+    /// The fixed rendering detail. Browser hosts resolve automatic from the adapter.
+    pub detail: Detail,
     /// Hold the camera still instead of orbiting, to separate the cost of a
     /// moving view from the cost of the scene.
     pub still: bool,
@@ -73,6 +102,8 @@ pub struct SceneOptions {
     pub angle: f32,
     /// How far above the model the camera starts, in radians.
     pub pitch: f32,
+    /// Let an orbit or pan slow to a stop after its input ends. Off by default.
+    pub inertia: bool,
     /// Draw shadows. Off prices them separately.
     pub shadows: bool,
     /// Add a reference cube at the model's centre and clear to magenta. A
@@ -130,14 +161,20 @@ pub struct SceneOptions {
     pub frames: toggles::Frames,
     /// How they are drawn.
     pub frame_style: toggles::FrameStyle,
+    /// Draw a held transform control's readings beside it. A host that
+    /// draws its own, from the overlay's `pointer`, turns this off so the
+    /// two do not show together.
+    pub readout: bool,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
         Self {
+            detail: Detail::Full,
             still: false,
             angle: 0.0,
             pitch: 0.4,
+            inertia: false,
             shadows: true,
             marker: false,
             unique_materials: false,
@@ -158,6 +195,37 @@ impl Default for SceneOptions {
             panel: false,
             frames: toggles::Frames::Off,
             frame_style: toggles::FrameStyle::Arrows,
+            readout: true,
+        }
+    }
+}
+
+type DetailCamera = (
+    Entity,
+    Option<&'static mut Msaa>,
+    Option<&'static mut OutlineView>,
+);
+
+/// Apply the fixed reduced level to every camera before render extraction.
+/// Full leaves each camera's original multisampling and outline untouched.
+fn apply_detail(
+    mut commands: Commands,
+    opts: Res<SceneOptions>,
+    mut cameras: Query<DetailCamera, With<Camera>>,
+) {
+    if opts.detail != Detail::Reduced {
+        return;
+    }
+    for (entity, msaa, outline) in &mut cameras {
+        if let Some(mut msaa) = msaa {
+            msaa.set_if_neq(Msaa::Off);
+        } else {
+            commands.entity(entity).insert(Msaa::Off);
+        }
+        if let Some(mut outline) = outline {
+            if outline.samples != OutlineSamples::Reduced {
+                outline.samples = OutlineSamples::Reduced;
+            }
         }
     }
 }
@@ -183,7 +251,12 @@ impl Plugin for ScenePlugin {
             arora_visuals::annotation::AnnotationPlugin,
             values::ValuesPlugin,
         ))
-        .add_plugins((controls::ControlsPlugin, ready::ReadyPlugin))
+        .add_plugins((
+            controls::ControlsPlugin,
+            ready::ReadyPlugin,
+            screens::ScreensPlugin,
+            mounts::MountsPlugin,
+        ))
         .add_plugins(hide_ghosted_controls)
         .init_resource::<WashChoice>()
         // Read by the scene's gizmo systems; the test window's toggles set it.
@@ -198,7 +271,8 @@ impl Plugin for ScenePlugin {
                 place_readout,
             ),
         )
-        .add_systems(Startup, spawn_readout)
+        // Without the readout, `place_readout` finds nothing to place.
+        .add_systems(Startup, spawn_readout.run_if(readout_wanted))
         .init_resource::<arora_visuals::select::Selections>()
         // Bevy's own mesh picking is not added: it casts base vertices,
         // and a pick has to meet the mesh where a morph put it. The
@@ -212,6 +286,11 @@ impl Plugin for ScenePlugin {
         .init_resource::<OrbitHeld>()
         .init_resource::<Capture>()
         .add_systems(Startup, setup)
+        // Also covers mask, auxiliary and face cameras created after startup.
+        .add_systems(
+            PostUpdate,
+            apply_detail.before(arora_visuals::active_area::FramingSystems),
+        )
         .add_plugins(robot_requests)
         // In the shared Index stage: before the control commands, so a robot
         // indexed this frame is there for both passes — one indexed between
@@ -241,6 +320,7 @@ impl Plugin for ScenePlugin {
 /// Takes a host's robot requests and the framings it asks for.
 fn robot_requests(app: &mut App) {
     app.init_resource::<robots::RobotRequests>()
+        .init_resource::<mounts::Mounts>()
         .init_resource::<ghosts::GhostedInstances>()
         .init_resource::<FrameOnly>()
         .init_resource::<robots::RobotOutcomes>()
@@ -369,13 +449,6 @@ pub(crate) struct WantedJoint {
     /// A value asked for from outside, applied once through the gizmo's own
     /// clamp. Lets a headless run show a limit holding.
     asked: Option<f32>,
-}
-
-/// The screen the robot declared, and the texture a face is drawing into.
-#[derive(Resource)]
-struct ScreenMount {
-    screen: robot::Screen,
-    texture: Handle<Image>,
 }
 
 /// Selects the joint to put a gizmo on, or lists what there is.
@@ -628,6 +701,10 @@ struct Readout;
 #[derive(Component)]
 struct ReadoutLine(usize);
 
+fn readout_wanted(opts: Res<SceneOptions>) -> bool {
+    opts.readout
+}
+
 fn spawn_readout(mut commands: Commands) {
     commands
         .spawn((
@@ -809,22 +886,12 @@ fn queue_loads(
     }
 }
 
-/// Builds the screen the robot declares and hands back the texture it shows.
+/// Reserves the first screen's target for a native host before startup.
 ///
-/// A `screen` in `RobotData` is `{width, height, resolution}` with no
-/// geometry — a declaration, not a mesh. **The scene owns the surface and
-/// whoever draws the content owns the pixels**, and this function is that
-/// seam: it sizes the texture from the screen's own metres and
-/// pixels-per-metre, builds the quad, and returns the handle. Anything that
-/// can render into a Bevy image can fill it, and a screen nobody fills stays
-/// blank rather than failing.
-///
-/// Returns `None` when the robot declares no screen.
-///
-/// This runs before the app does, because the screen's size comes out of the
-/// robot's JSON rather than out of the world — so a host that loads its
-/// assets after startup needs this driven by the asset's own load, which is
-/// the open piece of the dynamic-loading story rather than a detail of it.
+/// Every loaded instance builds all of its screens through [`screens`],
+/// including named nodes and later swaps. This compatibility seam returns
+/// the target the first matching screen will use, without a separate quad
+/// spawning path. Returns `None` when the robot declares no screen.
 pub fn mount_screen(
     app: &mut App,
     assets: &std::path::Path,
@@ -840,79 +907,11 @@ pub fn mount_screen(
             return None;
         }
     };
-
-    let (width, height) = screen.texture_size();
-    log::info!(
-        "screen: {:.3}x{:.3}m at {:.2?}, backed by a {width}x{height} texture",
-        screen.width,
-        screen.height,
-        screen.transform.translation,
-    );
-
-    // Sized from the screen's own metres and pixels-per-metre, as Studio sizes
-    // its RenderTexture. No COPY_SRC: this texture is sampled by the quad's
-    // material on the GPU and never read back.
-    let texture = app
-        .world_mut()
-        .resource_mut::<Assets<Image>>()
-        .add(Image::new_target_texture(
-            width,
-            height,
-            TextureFormat::Rgba8Unorm,
-            Some(TextureFormat::Rgba8UnormSrgb),
-        ));
-
-    app.insert_resource(ScreenMount {
-        screen,
-        texture: texture.clone(),
-    })
-    // Update, not Startup: the node it attaches to does not exist until the
-    // glTF scene has spawned.
-    .add_systems(Update, spawn_screen);
-
-    Some(texture)
-}
-
-/// Builds the quad the robot's screen only describes, and hangs its texture
-/// on it.
-///
-/// The quad goes *under* the screen's own glTF node, not at the world position
-/// that node resolves to. A screen is bolted to a robot that moves: parent it
-/// and every joint above it carries it for free; place it in world space and
-/// it stays behind the moment a neck turns.
-///
-/// Runs until the node appears, since the glTF scene spawns asynchronously.
-fn spawn_screen(
-    mount: Res<ScreenMount>,
-    mut placed: Local<bool>,
-    names: Query<(Entity, &Name)>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut commands: Commands,
-) {
-    if *placed {
-        return;
-    }
-    // Unnamed glTF nodes are named for their index, which is the only handle
-    // on a node the robot's own metadata refers to.
-    let wanted = format!("GltfNode{}", mount.screen.node);
-    let Some((node, _)) = names.iter().find(|(_, name)| name.as_str() == wanted) else {
-        return;
-    };
-    *placed = true;
-    commands.spawn((
-        Mesh3d(meshes.add(Rectangle::new(mount.screen.width, mount.screen.height))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(mount.texture.clone()),
-            // Whatever draws into the screen has already lit its own content,
-            // so the scene's lights must not get a second say over it.
-            unlit: true,
-            ..default()
-        })),
-        Transform::IDENTITY,
-        ChildOf(node),
-    ));
-    log::info!("screen quad attached under {wanted}");
+    Some(screens::reserve_native_target(
+        app,
+        robot_glb.to_string(),
+        &screen,
+    ))
 }
 
 pub fn setup(mut commands: Commands, opts: Res<SceneOptions>, mut images: ResMut<Assets<Image>>) {
@@ -948,6 +947,7 @@ pub fn setup(mut commands: Commands, opts: Res<SceneOptions>, mut images: ResMut
             ..default()
         },
         CameraBindings {
+            inertia: opts.inertia,
             floor: Some(CAMERA_FLOOR),
             ..default()
         },
@@ -1772,6 +1772,28 @@ pub fn report(opts: &SceneOptions, frames: &Frames, census: &Census) {
 
 #[cfg(test)]
 mod tests {
+    /// A host that draws its own readout gets none of the scene's.
+    #[test]
+    fn the_readout_is_spawned_only_when_wanted() {
+        use bevy::prelude::*;
+
+        for readout in [true, false] {
+            let mut app = App::new();
+            app.insert_resource(super::SceneOptions {
+                readout,
+                ..Default::default()
+            })
+            .add_systems(Startup, super::spawn_readout.run_if(super::readout_wanted));
+            app.update();
+            let spawned = app
+                .world_mut()
+                .query_filtered::<(), With<super::Readout>>()
+                .iter(app.world())
+                .count();
+            assert_eq!(spawned, usize::from(readout));
+        }
+    }
+
     /// Giving each mesh its own material carries what the original emitted
     /// before its intensity scaled it: read afresh, a copy of a material
     /// dimmed to nothing would take black for its colour, and stay black
@@ -1848,6 +1870,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 })
                 .id();
@@ -1923,6 +1946,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 Transform::default(),
@@ -1982,6 +2006,7 @@ mod tests {
                 glb: String::new(),
                 meta: Default::default(),
                 joints: Vec::new(),
+                screens: Default::default(),
                 issues: Vec::new(),
             })
             .id();
@@ -2047,6 +2072,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    screens: Default::default(),
                     issues: Vec::new(),
                 },
                 robots::Incoming,
@@ -2238,5 +2264,75 @@ mod tests {
                 "{from:?} faces {facing:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_detail_uses_software_and_explicit_requests_always_win() {
+        assert_eq!(Detail::resolve(None, true), Detail::Reduced);
+        assert_eq!(Detail::resolve(None, false), Detail::Full);
+        for software in [true, false] {
+            assert_eq!(Detail::resolve(Some(Detail::Full), software), Detail::Full);
+            assert_eq!(
+                Detail::resolve(Some(Detail::Reduced), software),
+                Detail::Reduced
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_detail_covers_existing_and_later_cameras_without_resizing() {
+        let mut app = App::new();
+        app.insert_resource(SceneOptions {
+            detail: Detail::Reduced,
+            ..default()
+        })
+        .add_systems(PostUpdate, apply_detail);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Msaa::Sample4, OutlineView::default()))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Off));
+        assert_eq!(
+            app.world().get::<OutlineView>(camera).unwrap().samples,
+            OutlineSamples::Reduced
+        );
+        let later = app
+            .world_mut()
+            .spawn((Camera::default(), Msaa::Sample8))
+            .id();
+        let bare = app.world_mut().spawn(Camera::default()).id();
+        app.update();
+        for entity in [camera, later, bare] {
+            assert_eq!(app.world().get::<Msaa>(entity), Some(&Msaa::Off));
+            assert!(app
+                .world()
+                .get::<Camera>(entity)
+                .unwrap()
+                .viewport
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn full_detail_preserves_camera_and_outline_defaults() {
+        let mut app = App::new();
+        app.insert_resource(SceneOptions::default())
+            .add_systems(PostUpdate, apply_detail);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Msaa::Sample4, OutlineView::default()))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Msaa>(camera), Some(&Msaa::Sample4));
+        assert_eq!(
+            app.world().get::<OutlineView>(camera).unwrap().samples,
+            OutlineSamples::Full
+        );
     }
 }

@@ -36,6 +36,7 @@ pub use arora_visuals::control::{
 };
 use arora_visuals::joint_gizmo::JointGizmo;
 pub use arora_visuals::transform_gizmo::{GizmoDrags, GizmoSize};
+use bevy::ecs::change_detection::Tick;
 use bevy::prelude::*;
 
 use crate::joints::JointRig;
@@ -94,6 +95,7 @@ impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(arora_visuals::control::ControlsPlugin)
             .add_observer(use_controls_through)
+            .add_observer(control_size_replaced)
             .add_systems(
                 Update,
                 size_robot_controls
@@ -104,24 +106,70 @@ impl Plugin for ControlsPlugin {
     }
 }
 
-/// Default control size in metres, from the model's authored (or GLB-derived)
-/// XY bounds. Goals have no instance and retain the shared world-size default.
-/// Per-control and camera sizes take precedence over these instance defaults.
-fn size_robot_controls(
-    mut commands: Commands,
-    instances: Query<
-        (Entity, &arora_visuals::instance::EntityInstance),
-        Changed<arora_visuals::instance::EntityInstance>,
-    >,
+/// The instance size last supplied by the bounds fallback.
+#[derive(Component)]
+struct BoundsControlSize {
+    written: Tick,
+    value: ControlSize,
+    replaced: bool,
+}
+
+/// An explicit replacement gives the size to its writer, even if it reuses
+/// the fallback's value in the same change tick.
+fn control_size_replaced(
+    inserted: On<Insert<ControlSize>>,
+    mut fallbacks: Query<&mut BoundsControlSize>,
 ) {
-    for (entity, instance) in &instances {
-        commands
-            .entity(entity)
-            .insert(robot_control_size(instance.meta.root_bounds));
+    if let Ok(mut fallback) = fallbacks.get_mut(inserted.entity) {
+        fallback.replaced = true;
     }
 }
 
-fn robot_control_size(bounds: Option<(f32, f32, f32, f32)>) -> ControlSize {
+/// A stopgap until the host or model sets control sizes: default to the
+/// model's authored (or GLB-derived) XY bounds only on an unsized instance.
+/// Per-control and camera sizes retain their shared precedence. Later bounds
+/// changes update only a size this fallback still owns.
+fn size_robot_controls(
+    mut commands: Commands,
+    instances: Query<Entity, Changed<arora_visuals::instance::EntityInstance>>,
+) {
+    for entity in &instances {
+        commands.queue(move |world: &mut World| {
+            let Ok(mut entity) = world.get_entity_mut(entity) else {
+                return;
+            };
+            let Some(instance) = entity.get::<arora_visuals::instance::EntityInstance>() else {
+                return;
+            };
+            let size = robot_control_size(instance.meta.root_bounds);
+            if let Some(current) = entity.get_ref::<ControlSize>() {
+                let owned = entity.get::<BoundsControlSize>().is_some_and(|fallback| {
+                    !fallback.replaced
+                        && current.last_changed() == fallback.written
+                        && *current == fallback.value
+                });
+                if !owned {
+                    entity.remove::<BoundsControlSize>();
+                    return;
+                }
+            }
+            entity.insert(size);
+            let written = entity.get_ref::<ControlSize>().unwrap().last_changed();
+            // Insert separately: the size's observer first invalidates any
+            // previous ownership, then this write claims only its own size.
+            entity.insert(BoundsControlSize {
+                written,
+                value: size,
+                replaced: false,
+            });
+        });
+    }
+}
+
+/// The size a robot's controls take from its XY bounds, a quarter of its
+/// larger extent, in the world: the joint rings' size, and the one a host
+/// gives the other controls it hangs on that robot so they all match.
+pub fn robot_control_size(bounds: Option<(f32, f32, f32, f32)>) -> ControlSize {
     let size = bounds.and_then(|(_, _, width, height)| {
         (width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0)
             .then_some(width.max(height))
@@ -221,6 +269,123 @@ mod tests {
         }
     }
 
+    fn bounds_size_scene(initial: Option<ControlSize>) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_observer(control_size_replaced)
+            .add_systems(Update, size_robot_controls);
+        let camera = app.world_mut().spawn_empty().id();
+        let meta = arora_visuals::meta::AssetMeta {
+            root_bounds: Some((0.0, 0.0, 2.0, 1.0)),
+            ..default()
+        };
+        let instance = app
+            .world_mut()
+            .spawn(EntityInstance {
+                id: "sized".into(),
+                asset_path: String::new(),
+                meta,
+                bindings: SceneBindings::default(),
+                camera,
+                draw_order: 0,
+                ready: true,
+            })
+            .id();
+        if let Some(size) = initial {
+            app.world_mut().entity_mut(instance).insert(size);
+        }
+        (app, instance)
+    }
+
+    fn change_bounds(app: &mut App, instance: Entity) {
+        app.world_mut()
+            .get_mut::<EntityInstance>(instance)
+            .unwrap()
+            .meta
+            .root_bounds = Some((0.0, 0.0, 4.0, 3.0));
+        app.update();
+    }
+
+    #[test]
+    fn robot_control_size_keeps_an_initial_explicit_instance_size() {
+        let explicit = ControlSize {
+            transform: Some(GizmoSize::Pixels(80.0)),
+            joint: None,
+        };
+        let (mut app, instance) = bounds_size_scene(Some(explicit));
+        app.update();
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&explicit));
+        change_bounds(&mut app, instance);
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&explicit));
+        assert!(app.world().get::<BoundsControlSize>(instance).is_none());
+    }
+
+    #[test]
+    fn robot_control_size_falls_back_to_bounds_when_no_size_exists() {
+        let (mut app, instance) = bounds_size_scene(None);
+        app.update();
+        let expected = robot_control_size(Some((0.0, 0.0, 2.0, 1.0)));
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&expected));
+        assert!(app.world().get::<BoundsControlSize>(instance).is_some());
+    }
+
+    #[test]
+    fn robot_control_size_updates_its_bounds_fallback() {
+        let (mut app, instance) = bounds_size_scene(None);
+        app.update();
+        change_bounds(&mut app, instance);
+        let expected = robot_control_size(Some((0.0, 0.0, 4.0, 3.0)));
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&expected));
+        assert!(
+            !app.world()
+                .get::<BoundsControlSize>(instance)
+                .unwrap()
+                .replaced
+        );
+        app.world_mut()
+            .get_mut::<EntityInstance>(instance)
+            .unwrap()
+            .meta
+            .root_bounds = Some((0.0, 0.0, 8.0, 3.0));
+        app.update();
+        assert_eq!(
+            app.world().get::<ControlSize>(instance).unwrap().joint,
+            Some(GizmoSize::World(2.0))
+        );
+    }
+
+    #[test]
+    fn robot_control_size_keeps_an_explicit_replacement_of_its_fallback() {
+        let (mut app, instance) = bounds_size_scene(None);
+        app.update();
+        // The same value is still an explicit replacement, not ownership.
+        let explicit = *app.world().get::<ControlSize>(instance).unwrap();
+        app.world_mut().entity_mut(instance).insert(explicit);
+        assert!(
+            app.world()
+                .get::<BoundsControlSize>(instance)
+                .unwrap()
+                .replaced
+        );
+        change_bounds(&mut app, instance);
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&explicit));
+        assert!(app.world().get::<BoundsControlSize>(instance).is_none());
+    }
+
+    #[test]
+    fn robot_control_size_keeps_an_explicit_mutation_of_its_fallback() {
+        let (mut app, instance) = bounds_size_scene(None);
+        app.update();
+        app.world_mut()
+            .get_mut::<ControlSize>(instance)
+            .unwrap()
+            .joint = Some(GizmoSize::Pixels(120.0));
+        let explicit = *app.world().get::<ControlSize>(instance).unwrap();
+        change_bounds(&mut app, instance);
+        assert_eq!(app.world().get::<ControlSize>(instance), Some(&explicit));
+        assert!(app.world().get::<BoundsControlSize>(instance).is_none());
+    }
+
     fn no_turn() -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
@@ -257,6 +422,7 @@ mod tests {
             glb: String::new(),
             meta: Default::default(),
             joints: vec![tilt()],
+            screens: Default::default(),
             issues: Vec::new(),
         }
     }
@@ -912,6 +1078,7 @@ mod tests {
                     colors: None,
                     face_viewer: false,
                     size: None,
+                    ring_colors: None,
                 },
             },
         );
@@ -963,6 +1130,7 @@ mod tests {
             colors: None,
             face_viewer: false,
             size: None,
+            ring_colors: None,
         }
     }
 
@@ -980,6 +1148,7 @@ mod tests {
             colors: None,
             face_viewer: false,
             size: None,
+            ring_colors: None,
         }
     }
 
@@ -1129,6 +1298,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         let configured = app.world().get::<TransformGizmo>(gizmo).unwrap();
@@ -1160,6 +1330,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         assert_eq!(
@@ -1195,6 +1366,7 @@ mod tests {
                     opacity: None,
                     interactive: None,
                     size: None,
+                    ring_colors: None,
                 },
             );
         };
@@ -1311,6 +1483,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         ]);
         app.update();
@@ -1355,6 +1528,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         send(
@@ -1418,6 +1592,7 @@ mod tests {
             opacity,
             interactive,
             size: None,
+            ring_colors: None,
         }
     }
 
