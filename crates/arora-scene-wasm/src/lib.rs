@@ -1525,9 +1525,18 @@ pub fn recover_renderer() {
 
 /// Hands the page's rebuild request to the renderer, which acts on it after
 /// this frame's main schedule.
-fn take_recovery(mut health: ResMut<RendererHealth>) {
+///
+/// It also asks for the next frame. The rebuild starts after this frame's main
+/// schedule, so this frame's `emit_renderer_health` still sees no rebuild and
+/// asks for none; in a scene drawing only on change, nothing else would bring
+/// the frame that takes up the new device.
+fn take_recovery(
+    mut health: ResMut<RendererHealth>,
+    mut redraw: MessageWriter<bevy::window::RequestRedraw>,
+) {
     if RECOVER.swap(false, Ordering::SeqCst) {
         health.request_recovery();
+        redraw.write(bevy::window::RequestRedraw);
     }
 }
 
@@ -1871,6 +1880,25 @@ fn emit_pointer_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuild_request_asks_for_the_next_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<RendererHealth>();
+        world.init_resource::<Messages<bevy::window::RequestRedraw>>();
+        let redraws = |world: &World| {
+            world
+                .resource::<Messages<bevy::window::RequestRedraw>>()
+                .len()
+        };
+        world.run_system_once(take_recovery).unwrap();
+        assert_eq!(redraws(&world), 0, "nothing asked, nothing drawn");
+        RECOVER.store(true, Ordering::SeqCst);
+        world.run_system_once(take_recovery).unwrap();
+        assert_eq!(redraws(&world), 1);
+        assert!(!RECOVER.load(Ordering::SeqCst), "taken once");
+    }
 
     #[test]
     fn automatic_detail_waits_for_actual_adapter_and_resolves_once() {
