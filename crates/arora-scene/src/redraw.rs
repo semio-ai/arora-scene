@@ -17,8 +17,9 @@
 //!   transforms are), a selection or stage choice changed;
 //! - **work is still owed**: the robots have not been measured for the first
 //!   framing or one asked for, a robot has not spawned or not yet
-//!   been reported drawn, a pipeline is still compiling, or the outline is
-//!   preparing — each of which only finishes on a later frame;
+//!   been reported drawn, a pipeline is still compiling, the outline is
+//!   preparing, or the aurora is warming or fading in — each of which only
+//!   finishes on a later frame;
 //! - **something animates by itself**: the aurora's light changes every frame
 //!   in its shader, so while a curtain is in view the scene ticks at
 //!   [`Redraw::aurora_hz`] rather than at the display's rate.
@@ -120,6 +121,9 @@ struct Owed<'w, 's> {
     /// A view preparing its outline: its frames are what build the
     /// pipelines.
     preparing: Query<'w, 's, (), With<arora_visuals::outline::PrepareOutline>>,
+    /// The aurora warming unseen or fading up, or waiting under a night sky
+    /// for a frame with nothing else in it: each frame moves it on.
+    aurora: Res<'w, crate::aurora::AuroraShow>,
     glides: Query<'w, 's, (), With<Glide>>,
     moved: Query<'w, 's, (Entity, &'static GlobalTransform), Changed<GlobalTransform>>,
     /// Where each entity whose transform was written last stood.
@@ -190,6 +194,9 @@ impl Owed<'_, '_> {
             || !self.drawing.is_empty()
             || self.pending.0.load(Ordering::Relaxed)
             || !self.preparing.is_empty()
+            || self.aurora.changing()
+            || (*self.aurora == crate::aurora::AuroraShow::Hidden
+                && crate::aurora::is_night(&self.stage))
             || !self.glides.is_empty()
             || moved
             || shown
@@ -319,6 +326,7 @@ mod tests {
             .init_resource::<crate::Census>()
             .init_resource::<arora_visuals::select::Selections>()
             .init_resource::<PipelinesPending>()
+            .init_resource::<crate::aurora::AuroraShow>()
             .init_resource::<Palette>()
             .init_resource::<BelowFloor>()
             .insert_resource(Stage {

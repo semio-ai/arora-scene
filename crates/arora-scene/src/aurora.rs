@@ -17,11 +17,23 @@
 //! is told not to remeasure them, so its own frustum culling decides what is
 //! in view. Their light comes from `aurora.wesl` too, drawn additively.
 //!
+//! **Shown once it is built, by a fade.** The aurora is decoration, so a
+//! host's view of the robots never waits for it, and its pipeline is not
+//! built with theirs. Once every robot is drawn and nothing is moving the
+//! view — no glide, gesture or held button — the curtains are drawn for a
+//! few frames unculled at no brightness ([`AuroraShow`]), which builds the
+//! pipeline without changing a pixel: a curtain adds its light, and adds
+//! none at nought. Then they fade up over [`FADE_SECONDS`]. Until then they
+//! stay hidden wherever the camera looks, so a drag that tilts toward them
+//! never meets the build. Whenever the night sky returns they fade up again
+//! rather than appear at once.
+//!
 //! [`Aurora`] holds what is tuned by eye; the tuning panel moves it.
 
 use bevy::asset::{embedded_asset, embedded_path, AssetPath, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
+use bevy::camera_controller::pan_orbit_camera::prelude::PanOrbitCamera;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin};
@@ -31,8 +43,56 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
+use crate::ready::Drawing;
 use crate::stage::{Environment, Stage, StageMesh, Theme};
-use crate::SceneOptions;
+use crate::{Glide, OrbitCamera, SceneOptions};
+
+/// How long the curtains take to fade up once their pipeline is built.
+pub const FADE_SECONDS: f32 = 0.8;
+
+/// Frames the curtains are drawn unseen to build their pipeline. As for the
+/// outline's preparing: a browser builds a pipeline in the first frame that
+/// draws with it, a material attached that frame can push it to the next,
+/// and the third is margin.
+const WARM_FRAMES: u32 = 3;
+
+/// Where the aurora is in being shown under the night sky.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub enum AuroraShow {
+    /// Hidden: its pipeline is not built, or the sky is not a night sky.
+    #[default]
+    Hidden,
+    /// Drawn unculled at no brightness, for this many more frames.
+    Warming(u32),
+    /// Fading up, this many seconds in.
+    Fading(f32),
+    /// Shown whole.
+    Shown,
+}
+
+impl AuroraShow {
+    /// How much of its brightness the aurora shows.
+    pub fn level(&self) -> f32 {
+        match self {
+            Self::Hidden | Self::Warming(_) => 0.0,
+            Self::Fading(elapsed) => {
+                let t = (elapsed / FADE_SECONDS).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            }
+            Self::Shown => 1.0,
+        }
+    }
+
+    /// Whether the curtains are drawn at all.
+    fn drawn(&self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    /// Whether another frame is owed to finish warming or fading.
+    pub fn changing(&self) -> bool {
+        matches!(self, Self::Warming(_) | Self::Fading(_))
+    }
+}
 
 /// What is tuned by eye.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
@@ -278,15 +338,17 @@ impl Plugin for AuroraPlugin {
         embedded_asset!(app, "aurora.wesl");
         app.add_plugins(MaterialPlugin::<AuroraMaterial>::default())
             .init_resource::<Aurora>()
+            .init_resource::<AuroraShow>()
             .add_systems(Startup, hang_curtains)
             .add_systems(
                 Update,
                 (
-                    show_at_night.run_if(resource_changed::<Stage>),
+                    (advance_show, show_at_night).chain(),
                     tint.run_if(
                         resource_changed::<Aurora>
                             .or_eager(resource_changed::<Stage>)
-                            .or_eager(resource_changed::<SceneOptions>),
+                            .or_eager(resource_changed::<SceneOptions>)
+                            .or_eager(resource_changed::<AuroraShow>),
                     ),
                     bound.run_if(resource_changed::<Aurora>),
                 ),
@@ -359,16 +421,79 @@ fn hang_curtains(
     }
 }
 
-/// Shows the curtains under the night sky only.
-fn show_at_night(stage: Res<Stage>, mut curtains: Query<&mut Visibility, With<AuroraCurtain>>) {
-    let night = matches!(stage.environment, Environment::Sky | Environment::StillSky)
-        && stage.theme == Theme::Dark;
-    for mut visibility in &mut curtains {
-        *visibility = if night {
+/// Whether the sky is one the aurora hangs in.
+pub(crate) fn is_night(stage: &Stage) -> bool {
+    matches!(stage.environment, Environment::Sky | Environment::StillSky)
+        && stage.theme == Theme::Dark
+}
+
+/// Moves the aurora along being shown: hidden until every robot is drawn and
+/// nothing moves the view, then warmed unseen, then faded up; hidden again
+/// whenever the sky is not a night sky.
+#[allow(clippy::too_many_arguments)]
+fn advance_show(
+    stage: Res<Stage>,
+    time: Res<Time>,
+    buttons: Option<Res<ButtonInput<MouseButton>>>,
+    drawing: Query<(), With<Drawing>>,
+    cameras: Query<(Has<Glide>, Option<&PanOrbitCamera>), With<OrbitCamera>>,
+    mut show: ResMut<AuroraShow>,
+) {
+    let next = match *show {
+        // Hidden afresh, so a night sky's return builds (a no-op once built)
+        // and fades up again rather than showing at once.
+        _ if !is_night(&stage) => AuroraShow::Hidden,
+        AuroraShow::Hidden => {
+            // The build lands in a frame of its own, so not one a person is
+            // moving the view in, nor one a robot is still drawing in.
+            let pressed = buttons.is_some_and(|b| b.get_pressed().next().is_some());
+            let moving = cameras.iter().any(|(gliding, controller)| {
+                gliding || controller.is_some_and(|c| c.current_motion.is_moving())
+            });
+            if drawing.is_empty() && !pressed && !moving {
+                AuroraShow::Warming(WARM_FRAMES)
+            } else {
+                AuroraShow::Hidden
+            }
+        }
+        AuroraShow::Warming(left) if left > 1 => AuroraShow::Warming(left - 1),
+        AuroraShow::Warming(_) => AuroraShow::Fading(0.0),
+        AuroraShow::Fading(elapsed) => {
+            let elapsed = elapsed + time.delta_secs();
+            if elapsed >= FADE_SECONDS {
+                AuroraShow::Shown
+            } else {
+                AuroraShow::Fading(elapsed)
+            }
+        }
+        AuroraShow::Shown => AuroraShow::Shown,
+    };
+    show.set_if_neq(next);
+}
+
+/// Draws the curtains only while the aurora is warming, fading or shown,
+/// and unculled only while warming, so its pipeline is built wherever the
+/// camera looks.
+fn show_at_night(
+    show: Res<AuroraShow>,
+    mut curtains: Query<(Entity, &mut Visibility, Has<NoFrustumCulling>), With<AuroraCurtain>>,
+    mut commands: Commands,
+) {
+    if !show.is_changed() {
+        return;
+    }
+    let warming = matches!(*show, AuroraShow::Warming(_));
+    for (curtain, mut visibility, unculled) in &mut curtains {
+        visibility.set_if_neq(if show.drawn() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
+        if warming && !unculled {
+            commands.entity(curtain).insert(NoFrustumCulling);
+        } else if !warming && unculled {
+            commands.entity(curtain).remove::<NoFrustumCulling>();
+        }
     }
 }
 
@@ -377,6 +502,7 @@ fn show_at_night(stage: Res<Stage>, mut curtains: Query<&mut Visibility, With<Au
 fn tint(
     stage: Res<Stage>,
     aurora: Res<Aurora>,
+    show: Res<AuroraShow>,
     opts: Res<SceneOptions>,
     curtains: Query<(&AuroraCurtain, &MeshMaterial3d<AuroraMaterial>)>,
     mut materials: ResMut<Assets<AuroraMaterial>>,
@@ -390,7 +516,7 @@ fn tint(
                 colours: aurora
                     .colours
                     .map(|colour| LinearRgba::from(colour).to_vec4()),
-                brightness: aurora.brightness * shape.weight,
+                brightness: aurora.brightness * shape.weight * show.level(),
                 edge_fade: aurora.edge_fade,
                 colour_scale: aurora.colour_scale,
                 colour_speed: aurora.colour_speed,
@@ -442,6 +568,8 @@ mod tests {
             lighting: default(),
         });
         world.init_resource::<Assets<AuroraMaterial>>();
+        world.init_resource::<Time>();
+        world.init_resource::<AuroraShow>();
         let curtains = (0..shapes().len())
             .map(|index| {
                 let material = world
@@ -457,6 +585,98 @@ mod tests {
             })
             .collect();
         (world, curtains)
+    }
+
+    /// One frame of the aurora being shown.
+    fn step(world: &mut World) {
+        world.run_system_once(advance_show).unwrap();
+        world.run_system_once(show_at_night).unwrap();
+    }
+
+    fn drawn(world: &World, curtains: &[Entity]) -> bool {
+        curtains
+            .iter()
+            .all(|entity| world.get::<Visibility>(*entity) == Some(&Visibility::Inherited))
+    }
+
+    fn unculled(world: &World, curtains: &[Entity]) -> bool {
+        curtains
+            .iter()
+            .all(|entity| world.get::<NoFrustumCulling>(*entity).is_some())
+    }
+
+    fn brightness(world: &World, curtains: &[Entity]) -> f32 {
+        uniforms(world, curtains)
+            .iter()
+            .map(|uniform| uniform.brightness)
+            .sum()
+    }
+
+    fn elapse(world: &mut World, seconds: f32) {
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(seconds));
+    }
+
+    /// The aurora waits, hidden, while a robot draws or the view moves, so its
+    /// pipeline is built in neither the frames a host waits on nor a drag;
+    /// then it is drawn unseen and unculled to build it, and fades up.
+    #[test]
+    fn the_aurora_is_built_unseen_after_the_robots_and_then_fades_up() {
+        let (mut world, curtains) = world();
+        let robot = world.spawn(Drawing).id();
+        step(&mut world);
+        assert_eq!(*world.resource::<AuroraShow>(), AuroraShow::Hidden);
+        assert!(!drawn(&world, &curtains), "a robot is still drawing");
+
+        world.despawn(robot);
+        let mut buttons = ButtonInput::<MouseButton>::default();
+        buttons.press(MouseButton::Left);
+        world.insert_resource(buttons);
+        step(&mut world);
+        assert!(!drawn(&world, &curtains), "a button is held");
+
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release_all();
+        step(&mut world);
+        world.run_system_once(tint).unwrap();
+        assert!(drawn(&world, &curtains) && unculled(&world, &curtains));
+        assert_eq!(brightness(&world, &curtains), 0.0, "drawn without light");
+
+        for _ in 0..WARM_FRAMES {
+            step(&mut world);
+        }
+        assert_eq!(*world.resource::<AuroraShow>(), AuroraShow::Fading(0.0));
+        assert!(!unculled(&world, &curtains), "culled again once built");
+
+        elapse(&mut world, FADE_SECONDS / 2.0);
+        step(&mut world);
+        world.run_system_once(tint).unwrap();
+        let half = brightness(&world, &curtains);
+        elapse(&mut world, FADE_SECONDS);
+        step(&mut world);
+        world.run_system_once(tint).unwrap();
+        let whole = brightness(&world, &curtains);
+        assert!(0.0 < half && half < whole, "fades, {half} of {whole}");
+        assert_eq!(*world.resource::<AuroraShow>(), AuroraShow::Shown);
+    }
+
+    /// Hidden by a light theme and shown again, it fades up rather than
+    /// appearing at once.
+    #[test]
+    fn the_aurora_fades_up_again_when_the_night_sky_returns() {
+        let (mut world, curtains) = world();
+        world.insert_resource(AuroraShow::Shown);
+        world.resource_mut::<Stage>().theme = Theme::Light;
+        step(&mut world);
+        assert!(!drawn(&world, &curtains));
+        world.resource_mut::<Stage>().theme = Theme::Dark;
+        step(&mut world);
+        assert_eq!(
+            *world.resource::<AuroraShow>(),
+            AuroraShow::Warming(WARM_FRAMES)
+        );
     }
 
     fn uniforms(world: &World, curtains: &[Entity]) -> Vec<AuroraUniform> {
@@ -480,14 +700,14 @@ mod tests {
     fn reduced_sky_keeps_curtains_and_reuses_the_still_sky_time() {
         let (mut world, curtains) = world();
         world.resource_mut::<Stage>().environment = Environment::StillSky;
-        world.run_system_once(show_at_night).unwrap();
+        step(&mut world);
         world.run_system_once(tint).unwrap();
         let still = uniforms(&world, &curtains);
 
         world.resource_mut::<Stage>().environment = Environment::Sky;
         world.resource_mut::<SceneOptions>().detail = crate::Detail::Reduced;
         for _ in 0..3 {
-            world.run_system_once(show_at_night).unwrap();
+            step(&mut world);
             world.run_system_once(tint).unwrap();
             assert_eq!(
                 uniforms(&world, &curtains),
@@ -508,7 +728,7 @@ mod tests {
     #[test]
     fn still_sky_keeps_the_same_curtains_with_only_the_time_held() {
         let (mut world, curtains) = world();
-        world.run_system_once(show_at_night).unwrap();
+        step(&mut world);
         world.run_system_once(tint).unwrap();
         let animated = uniforms(&world, &curtains);
         assert!(animated.iter().all(|uniform| uniform.time < 0.0));
@@ -517,7 +737,7 @@ mod tests {
             .all(|entity| { world.get::<Visibility>(*entity) == Some(&Visibility::Inherited) }));
 
         world.resource_mut::<Stage>().environment = Environment::StillSky;
-        world.run_system_once(show_at_night).unwrap();
+        step(&mut world);
         world.run_system_once(tint).unwrap();
         let held = uniforms(&world, &curtains);
         for (mut moving, fixed) in animated.into_iter().zip(&held) {
@@ -551,7 +771,7 @@ mod tests {
                     theme,
                     lighting: default(),
                 };
-                world.run_system_once(show_at_night).unwrap();
+                step(&mut world);
                 let expected = if environment != Environment::Plain && theme == Theme::Dark {
                     Visibility::Inherited
                 } else {

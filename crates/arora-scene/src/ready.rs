@@ -21,6 +21,8 @@
 //! person may be dragging in. So the report also waits for the robot to be
 //! prepared and for the pipeline cache to have nothing queued or compiling —
 //! a control or ghost added while the robot loads is built before it too.
+//! The aurora is not among them: it is decoration, built only once no robot
+//! is drawing and faded in after (see `aurora`), so it never holds this up.
 //!
 //! **Nothing holds a robot back for good.** A pipeline that failed for good
 //! never draws and the renderer logs it, so its mesh counts as settled.
