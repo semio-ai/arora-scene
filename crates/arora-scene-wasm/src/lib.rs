@@ -58,6 +58,12 @@ use bevy::winit::{EventLoopProxyWrapper, WinitUserEvent};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+// One backend per module. Code gated on `webgpu` assumes the WebGPU backend
+// alone: the device-loss wake would replace the GLES backend's single
+// device-lost callback in a module built with both.
+#[cfg(all(feature = "webgpu", feature = "webgl2"))]
+compile_error!("build the module with one of the `webgpu` and `webgl2` features, not both");
+
 #[cfg(feature = "bench")]
 mod bench;
 
