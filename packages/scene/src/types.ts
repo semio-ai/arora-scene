@@ -203,6 +203,13 @@ export type Control =
       /** The X, Y and Z handles' CSS hex colours; red, green, blue when absent. */
       colors?: [string, string, string];
       /**
+       * The X, Y and Z rings' CSS hex colours, where they are not their axes':
+       * a ring turns about its axis while its arrow and square move along it,
+       * so a host colouring each handle by the value it edits can colour the
+       * rings apart. Each ring in its axis's colour when absent.
+       */
+      ringColors?: [string, string, string];
+      /**
        * Turns each arrow, with its square and ball, to the side of its axis
        * facing the camera. Absent, they stay on the positive side, so each
        * arrow shows which way its axis runs.
@@ -319,7 +326,7 @@ export type ControlCommand =
     }
   /**
    * Changes a control in place: a joint control's `color`, a transform
-   * control's `colors`, `local` and `faceViewer`, and for either `size`,
+   * control's `colors`, `ringColors`, `local` and `faceViewer`, and for either `size`,
    * `opacity` and `interactive`. What is absent stays as it is.
    */
   | {
@@ -327,6 +334,8 @@ export type ControlCommand =
       key: string;
       color?: string;
       colors?: [string, string, string];
+      /** A transform control's rings' colours from now on; send their axes' colours to undo. */
+      ringColors?: [string, string, string];
       local?: boolean;
       faceViewer?: boolean;
       size?: ControlSize;

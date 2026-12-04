@@ -1078,6 +1078,7 @@ mod tests {
                     colors: None,
                     face_viewer: false,
                     size: None,
+                    ring_colors: None,
                 },
             },
         );
@@ -1129,6 +1130,7 @@ mod tests {
             colors: None,
             face_viewer: false,
             size: None,
+            ring_colors: None,
         }
     }
 
@@ -1146,6 +1148,7 @@ mod tests {
             colors: None,
             face_viewer: false,
             size: None,
+            ring_colors: None,
         }
     }
 
@@ -1295,6 +1298,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         let configured = app.world().get::<TransformGizmo>(gizmo).unwrap();
@@ -1326,6 +1330,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         assert_eq!(
@@ -1361,6 +1366,7 @@ mod tests {
                     opacity: None,
                     interactive: None,
                     size: None,
+                    ring_colors: None,
                 },
             );
         };
@@ -1477,6 +1483,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         ]);
         app.update();
@@ -1521,6 +1528,7 @@ mod tests {
                 opacity: None,
                 interactive: None,
                 size: None,
+                ring_colors: None,
             },
         );
         send(
@@ -1584,6 +1592,7 @@ mod tests {
             opacity,
             interactive,
             size: None,
+            ring_colors: None,
         }
     }
 
