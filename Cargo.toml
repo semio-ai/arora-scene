@@ -30,7 +30,7 @@ arora-visuals = { git = "https://github.com/semio-ai/arora-visuals", rev = "4feb
 # The GLB repair passes must come from the same repository revision.
 arora-import = { git = "https://github.com/semio-ai/arora-visuals", rev = "4febb955ca160df7f2a2acfdd6ba45b5766ac746" }
 # TODO(semio-agent): replace the temporary render-only face revision with a release.
-vizij-face-layer = { git = "https://github.com/vizij-ai/vizij-rs", rev = "ad920d431279072723b1d1d81dd156c7009bd4e8", default-features = false }
+vizij-face-layer = { git = "https://github.com/vizij-ai/vizij-rs", rev = "168cc40d34ad113555747f2af161ffc3a17af624", default-features = false }
 
 bevy = { version = "0.20", default-features = false }
 
