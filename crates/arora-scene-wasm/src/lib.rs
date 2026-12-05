@@ -3010,7 +3010,7 @@ mod tests {
                 assert_eq!(&event["gesture"], gesture, "one drag, one gesture");
                 assert_eq!(event["modifiers"], held);
                 let cancel = event["phase"] == "cancel";
-                for field in ["pose", "scale"] {
+                for field in ["pose", "scale", "handle"] {
                     assert_eq!(event.get(field).is_none(), cancel, "{field} on {event}");
                 }
                 assert!(event.get("value").is_none());

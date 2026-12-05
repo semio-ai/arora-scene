@@ -1079,6 +1079,7 @@ mod tests {
                     face_viewer: false,
                     size: None,
                     ring_colors: None,
+                    ring_axes: None,
                 },
             },
         );
@@ -1131,6 +1132,7 @@ mod tests {
             face_viewer: false,
             size: None,
             ring_colors: None,
+            ring_axes: None,
         }
     }
 
@@ -1149,6 +1151,7 @@ mod tests {
             face_viewer: false,
             size: None,
             ring_colors: None,
+            ring_axes: None,
         }
     }
 
@@ -1299,6 +1302,7 @@ mod tests {
                 interactive: None,
                 size: None,
                 ring_colors: None,
+                ring_axes: None,
             },
         );
         let configured = app.world().get::<TransformGizmo>(gizmo).unwrap();
@@ -1331,6 +1335,7 @@ mod tests {
                 interactive: None,
                 size: None,
                 ring_colors: None,
+                ring_axes: None,
             },
         );
         assert_eq!(
@@ -1367,6 +1372,7 @@ mod tests {
                     interactive: None,
                     size: None,
                     ring_colors: None,
+                    ring_axes: None,
                 },
             );
         };
@@ -1484,6 +1490,7 @@ mod tests {
                 interactive: None,
                 size: None,
                 ring_colors: None,
+                ring_axes: None,
             },
         ]);
         app.update();
@@ -1529,6 +1536,7 @@ mod tests {
                 interactive: None,
                 size: None,
                 ring_colors: None,
+                ring_axes: None,
             },
         );
         send(
@@ -1593,6 +1601,7 @@ mod tests {
             interactive,
             size: None,
             ring_colors: None,
+            ring_axes: None,
         }
     }
 
@@ -2263,6 +2272,43 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A transform control's rings take the axes the host's JSON gives them,
+    /// added and configured, in the driver's Z-up frame: a ring about the
+    /// driver's Z turns about the scene's up.
+    #[test]
+    fn ring_axes_read_from_the_host_s_json_in_the_driver_s_frame() {
+        let (mut app, body) = scene();
+        robot(&mut app, body);
+        send(
+            &mut app,
+            read_command(
+                r#"{"op":"add","key":"goal","control":{"kind":"transform",
+                    "target":{"kind":"goal","pose":{"position":[0,0,1]}},
+                    "ringAxes":[[1,0,0],[0,1,0],[0,0,1]]}}"#,
+            )
+            .unwrap(),
+        );
+        let gizmo = only::<TransformGizmo>(&mut app).expect("a transform control");
+        // Where in the scene each ring's axis points: the gizmo writes them in
+        // its labelled axes, which name the driver's.
+        let in_scene = |app: &App| {
+            let gizmo = app.world().get::<TransformGizmo>(gizmo).unwrap();
+            let labels = Mat3::from_cols(*gizmo.axes[0], *gizmo.axes[1], *gizmo.axes[2]);
+            gizmo.ring_axes.unwrap().map(|axis| labels * *axis)
+        };
+        assert!(in_scene(&app)[2].abs_diff_eq(Vec3::Y, 1e-6), "Z is up");
+        assert!(in_scene(&app)[1].abs_diff_eq(Vec3::NEG_Z, 1e-6));
+
+        send(
+            &mut app,
+            read_command(r#"{"op":"configure","key":"goal","ringAxes":[[0,0,1],[0,1,0],[1,0,0]]}"#)
+                .unwrap(),
+        );
+        let rings = in_scene(&app);
+        assert!(rings[0].abs_diff_eq(Vec3::Y, 1e-6), "now X's ring is level");
+        assert!(rings[2].abs_diff_eq(Vec3::X, 1e-6));
     }
 
     #[test]
