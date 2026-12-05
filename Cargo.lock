@@ -239,7 +239,7 @@ dependencies = [
 [[package]]
 name = "arora-import"
 version = "0.1.1"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=d33b65c3ea57bdfe020f23146f07ab06cf442652#d33b65c3ea57bdfe020f23146f07ab06cf442652"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746#4febb955ca160df7f2a2acfdd6ba45b5766ac746"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -251,7 +251,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arora-import",
- "arora-visuals 0.1.0 (git+https://github.com/semio-ai/arora-visuals?rev=d33b65c3ea57bdfe020f23146f07ab06cf442652)",
+ "arora-visuals 0.1.0 (git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746)",
  "bevy",
  "clap",
  "env_logger",
@@ -266,7 +266,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arora-scene",
- "arora-visuals 0.1.0 (git+https://github.com/semio-ai/arora-visuals?rev=d33b65c3ea57bdfe020f23146f07ab06cf442652)",
+ "arora-visuals 0.1.0 (git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746)",
  "bevy",
  "console_error_panic_hook",
  "js-sys",
@@ -297,7 +297,7 @@ dependencies = [
 [[package]]
 name = "arora-visuals"
 version = "0.1.0"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=d33b65c3ea57bdfe020f23146f07ab06cf442652#d33b65c3ea57bdfe020f23146f07ab06cf442652"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746#4febb955ca160df7f2a2acfdd6ba45b5766ac746"
 dependencies = [
  "anyhow",
  "bevy",

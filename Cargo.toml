@@ -26,9 +26,9 @@ log = "0.4"
 # Its Bevy minor and the one below must agree. Bevy's derives produce concrete
 # types, so a skew is a wall of trait errors rather than a version warning.
 # TODO(semio-agent): replace this temporary integration pin with a release.
-arora-visuals = { git = "https://github.com/semio-ai/arora-visuals", rev = "d33b65c3ea57bdfe020f23146f07ab06cf442652" }
+arora-visuals = { git = "https://github.com/semio-ai/arora-visuals", rev = "4febb955ca160df7f2a2acfdd6ba45b5766ac746" }
 # The GLB repair passes must come from the same repository revision.
-arora-import = { git = "https://github.com/semio-ai/arora-visuals", rev = "d33b65c3ea57bdfe020f23146f07ab06cf442652" }
+arora-import = { git = "https://github.com/semio-ai/arora-visuals", rev = "4febb955ca160df7f2a2acfdd6ba45b5766ac746" }
 # TODO(semio-agent): replace the temporary render-only face revision with a release.
 vizij-face-layer = { git = "https://github.com/vizij-ai/vizij-rs", rev = "ad920d431279072723b1d1d81dd156c7009bd4e8", default-features = false }
 
