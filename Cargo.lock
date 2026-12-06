@@ -239,7 +239,7 @@ dependencies = [
 [[package]]
 name = "arora-import"
 version = "0.1.1"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746#4febb955ca160df7f2a2acfdd6ba45b5766ac746"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=bb11869f5a895f7a74baf60eb2c1bad002c712d5#bb11869f5a895f7a74baf60eb2c1bad002c712d5"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "arora-visuals"
 version = "0.1.0"
-source = "git+https://github.com/semio-ai/arora-visuals?rev=4febb955ca160df7f2a2acfdd6ba45b5766ac746#4febb955ca160df7f2a2acfdd6ba45b5766ac746"
+source = "git+https://github.com/semio-ai/arora-visuals?rev=bb11869f5a895f7a74baf60eb2c1bad002c712d5#bb11869f5a895f7a74baf60eb2c1bad002c712d5"
 dependencies = [
  "anyhow",
  "bevy",
@@ -5322,7 +5322,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vizij-face-layer"
 version = "0.1.0"
-source = "git+https://github.com/vizij-ai/vizij-rs?rev=168cc40d34ad113555747f2af161ffc3a17af624#168cc40d34ad113555747f2af161ffc3a17af624"
+source = "git+https://github.com/vizij-ai/vizij-rs?rev=31e743c6b82903ee67727818bf4824bfcc29c35c#31e743c6b82903ee67727818bf4824bfcc29c35c"
 dependencies = [
  "anyhow",
  "arora-visuals",
