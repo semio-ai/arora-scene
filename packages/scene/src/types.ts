@@ -216,6 +216,20 @@ export type Control =
        */
       ringColors?: [string, string, string];
       /**
+       * The directions the X, Y and Z rings turn about, where they are not
+       * their axes', each `[x, y, z]` in the driver's frame: the world's (Z
+       * up), or the target's own when `local`. They need not be square to one
+       * another. A host editing a rotation as euler angles gives each ring
+       * the axis its angle turns about, so turning a ring changes that angle
+       * alone; a drag turns about its ring's axis as the drag began. Each
+       * ring about its axis when absent.
+       */
+      ringAxes?: [
+        [number, number, number],
+        [number, number, number],
+        [number, number, number],
+      ];
+      /**
        * Turns each arrow, with its square and ball, to the side of its axis
        * facing the camera. Absent, they stay on the positive side, so each
        * arrow shows which way its axis runs.
@@ -332,7 +346,7 @@ export type ControlCommand =
     }
   /**
    * Changes a control in place: a joint control's `color`, a transform
-   * control's `colors`, `ringColors`, `local` and `faceViewer`, and for either `size`,
+   * control's `colors`, `ringColors`, `ringAxes`, `local` and `faceViewer`, and for either `size`,
    * `opacity` and `interactive`. What is absent stays as it is.
    */
   | {
@@ -342,6 +356,18 @@ export type ControlCommand =
       colors?: [string, string, string];
       /** A transform control's rings' colours from now on; send their axes' colours to undo. */
       ringColors?: [string, string, string];
+      /**
+       * A transform control's rings' axes from now on, as an add takes them.
+       * Cheap to send every frame, as a host whose rings follow euler angles
+       * does; the same axes again change nothing. Send
+       * `[[1, 0, 0], [0, 1, 0], [0, 0, 1]]` to turn the rings about their
+       * axes again.
+       */
+      ringAxes?: [
+        [number, number, number],
+        [number, number, number],
+        [number, number, number],
+      ];
       local?: boolean;
       faceViewer?: boolean;
       size?: ControlSize;
@@ -406,6 +432,12 @@ export interface ControlEvent {
   gesture: number;
   /** The modifier keys the host said were held when it was sent. */
   modifiers: Modifiers;
+  /**
+   * The handle the drag is on, which says what the pose's change is: a move
+   * along an arrow, a turn about a ring, and so on. `"Joint"` on a joint
+   * control's drag; absent on a `cancel`.
+   */
+  handle?: GizmoHandle;
   /** A joint control's value; absent on a `cancel`. */
   value?: number;
   /** A transform control's target's pose, in the world; absent on a `cancel`. */
