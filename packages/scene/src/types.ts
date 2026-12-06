@@ -221,7 +221,11 @@ export type Control =
        * up), or the target's own when `local`. They need not be square to one
        * another. A host editing a rotation as euler angles gives each ring
        * the axis its angle turns about, so turning a ring changes that angle
-       * alone; a drag turns about its ring's axis as the drag began. Each
+       * alone; a drag turns about its ring's axis as the drag began. Two
+       * rings given one direction, as euler angles in gimbal lock give them,
+       * share a circle: a press there takes the hovered ring or else the
+       * earlier, and the later cannot be picked apart until their directions
+       * part. Either turns the target the same way while they coincide. Each
        * ring about its axis when absent.
        */
       ringAxes?: [
@@ -358,8 +362,10 @@ export type ControlCommand =
       ringColors?: [string, string, string];
       /**
        * A transform control's rings' axes from now on, as an add takes them.
-       * Cheap to send every frame, as a host whose rings follow euler angles
-       * does; the same axes again change nothing. Send
+       * Cheap to send every frame they move, as a host whose rings follow
+       * euler angles does. The same axes again change nothing on the control,
+       * but every configure wakes the scene for a frame, so send them only
+       * when they change. Send
        * `[[1, 0, 0], [0, 1, 0], [0, 0, 1]]` to turn the rings about their
        * axes again.
        */

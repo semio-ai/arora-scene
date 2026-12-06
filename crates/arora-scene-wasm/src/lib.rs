@@ -2816,7 +2816,22 @@ mod tests {
         }
 
         impl Page {
+            /// A page whose goal control moves, turns and scales, with a
+            /// spot on a handle that is not a ring: seen edge on along the
+            /// row through the goal, a ring cannot be taken there.
             fn new() -> Self {
+                Self::with(
+                    json!({
+                        "kind": "transform",
+                        "target": { "kind": "goal", "pose": { "position": [0, 0, 0] } },
+                    }),
+                    |handle| !matches!(handle, GizmoHandle::Ring(_)),
+                )
+            }
+
+            /// A page whose goal control is `goal`, with a spot on the first
+            /// handle along the row through the goal that is `wanted`.
+            fn with(goal: Value, wanted: impl Fn(GizmoHandle) -> bool) -> Self {
                 let turn = PAGE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 REQUESTS.lock().unwrap().clear();
                 CONTROLS.lock().unwrap().clear();
@@ -2880,31 +2895,15 @@ mod tests {
                     spot: Vec2::ZERO,
                     _turn: turn,
                 };
-                control(
-                    json!({
-                        "op": "add",
-                        "key": KEY,
-                        "control": {
-                            "kind": "transform",
-                            "target": { "kind": "goal", "pose": { "position": [0, 0, 0] } },
-                        },
-                    })
-                    .to_string(),
-                )
-                .unwrap();
+                control(json!({ "op": "add", "key": KEY, "control": goal }).to_string()).unwrap();
                 page.app.update();
                 page.app.update();
-                // Along the row through the goal until a handle is under the
-                // cursor; not a ring, which is seen edge on there and so
-                // cannot be taken.
                 page.spot = (0..200)
                     .map(|x| Vec2::new(200.0 + x as f32, 200.0))
                     .find(|&at| {
                         page.point_at(at);
                         let pointer = page.app.world().resource::<GizmoPointer>();
-                        pointer
-                            .hovered
-                            .is_some_and(|(_, handle)| !matches!(handle, GizmoHandle::Ring(_)))
+                        pointer.hovered.is_some_and(|(_, handle)| wanted(handle))
                     })
                     .expect("a handle of the goal on the row through it");
                 page.sent();
@@ -3068,6 +3067,37 @@ mod tests {
             page.drag();
             page.release();
             one_drag(&page.sent(), "end", none_held());
+        }
+
+        /// A drag on a ring names that ring by its place among the rings,
+        /// on its start, every move and its end, whatever direction it turns
+        /// about: the ring facing the camera is the Z ring with the rings on
+        /// their axes, and the X ring once the host turns that one about Z.
+        /// The ring seen edge on through the goal cannot be taken, so each
+        /// drag is on the facing ring, where the row crosses it.
+        #[test]
+        fn a_drag_on_a_ring_names_that_ring() {
+            for (ring_axes, facing) in [
+                (None, 2),
+                (Some(json!([[0, 0, 1], [0, 1, 0], [1, 0, 0]])), 0),
+            ] {
+                let mut goal = json!({
+                    "kind": "transform",
+                    "target": { "kind": "goal", "pose": { "position": [0, 0, 0] } },
+                    "modes": ["rotate"],
+                });
+                if let Some(axes) = ring_axes {
+                    goal["ringAxes"] = axes;
+                }
+                let mut page = Page::with(goal, |handle| handle == GizmoHandle::Ring(facing));
+                page.drag();
+                page.release();
+                let events = page.sent();
+                one_drag(&events, "end", none_held());
+                for event in &events {
+                    assert_eq!(event["handle"], json!({ "Ring": facing }), "{event}");
+                }
+            }
         }
 
         /// A drag the page cancels closes with one `cancel`, carrying no
