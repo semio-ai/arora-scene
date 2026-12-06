@@ -21,6 +21,7 @@
 
 pub mod aurora;
 pub mod controls;
+pub mod frusta;
 pub mod ghosts;
 pub mod hidden;
 pub mod instance;
@@ -248,6 +249,7 @@ impl Plugin for ScenePlugin {
             arora_visuals::ghost::GhostPlugin,
             arora_visuals::axes::FrameAxesPlugin,
             arora_visuals::active_area::ActiveAreaPlugin,
+            frusta::FramedFrustumPlugin,
             arora_visuals::annotation::AnnotationPlugin,
             values::ValuesPlugin,
         ))
