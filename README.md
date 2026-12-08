@@ -45,6 +45,21 @@ The package's `exports` carry a `source` condition, so a bundler set to read
 it builds from `src/` rather than `dist/`. Either way the `wasm/` modules
 must be built first: they are generated, not committed.
 
+**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+wasm-bindgen's relative WASM URL stays beside its glue module:
+
+```ts
+optimizeDeps: {
+  exclude: ["@semio/scene"],
+  include: ["react", "react/jsx-runtime", "react-dom/client"],
+}
+```
+
+Without this, Vite's development optimizer can relocate the glue into
+`.vite/deps` and serve HTML for its WASM URL. See
+[`packages/scene/tests/consumer`](packages/scene/tests/consumer) for an isolated
+packed-package StrictMode, continuous-write and pointer-event regression.
+
 Open the example with `?glb=<url>` (and `&backend=webgl2` to force WebGL2),
 or choose a robot GLB on the page. It plays a driver: it loads several robots,
 writes values, adds joint controls and goals, writes their drags back, and
@@ -115,6 +130,18 @@ which backend a page would get.
   robot, so the same file fetched twice is one robot. **Change a robot's bytes
   and its key together**: a key changed ahead of its bytes swaps in the old
   bytes under it.
+- **A GLB is repaired only when asked.** Two defects make a GLB draw
+  differently here than in three.js: node transforms written with `null`
+  components, which this scene refuses, and `COLOR_0` vertex colours that are
+  zero everywhere, which glTF draws black. Every load diagnoses both and
+  reports them as `issues` on its `loaded` or `loadFailed` event (each with
+  the `repair` that fixes it, how many places it is in, and whether it was
+  repaired), and `load`'s `repair` option (`["nodeTransforms",
+  "zeroVertexColours"]`) makes the repairs before the GLB loads. A refused
+  load rejects with a `LoadError` carrying the same `issues`, so a host can
+  offer the repair. A repaired model loaded in place of the same model
+  unrepaired takes a key of its own. `arora-import --diagnose` and its repair
+  flags (in arora-visuals) check and fix stored files the same way.
 - **A different key swaps the robot in its instance.** The new robot loads
   beside the old, which keeps showing; once it has loaded whole it takes the
   old one's place, standing where the old one stood unless the load gives a
@@ -171,9 +198,11 @@ or three, to the robot in `instance`, in the next frame.
   carries its own feature, so `feature` is left out. Elements that share a
   material share its animatables, and one write changes all of them.
 - **A joint's value is an animatable like any other.** It turns or slides the
-  body the joint moves from the pose the GLB gave it, a mimic joint follows
-  its leader scaled and offset, and **a limited joint stops at its limits**:
-  a value past them poses it at the stop.
+  `RobotData` motion node from zero, preserving its fixed origin and child
+  body transform. An animatable default does not define that zero; a mimic
+  follows its leader scaled and offset. **Writes past limits are drawn as
+  written**; limits guide interactive controls. The initial exported pose
+  stays visible until the host writes a value.
 - **`target` an element's id** writes one element directly, and needs the
   `feature` (`"translation"`, `"rotation"`, `"scale"`, `"color"`,
   `"opacity"`, `"emissive"`, `"emissiveIntensity"`, ...), with the names,
@@ -232,8 +261,8 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   axis's positive side, so each shows which way its axis runs, unless
   `faceViewer` turns them toward the camera.
 - **A control's `size`** is `{ pixels }`, the same on screen however near or
-  far, or `{ metres }`, fixed in the world. A transform control is 0.25 metres
-  and a joint control 0.2 metres unless its add or a `configure` gives one.
+  far, or `{ metres }`, fixed in the world. With no explicit size, robot controls scale from their model bounds; see
+  [Default gizmo size](#default-gizmo-size) for precedence and fallbacks.
 - **Colours are the host's** when it gives them, as CSS hex: `color` on a joint
   control (its joint's own otherwise), `colors` for a transform control's X, Y
   and Z (red, green and blue otherwise).
@@ -292,6 +321,27 @@ no pointer.
   the floor.
 - An annotation on a robot that is not there yet shows once it is.
 
+### Default gizmo size
+
+Joint controls and transform controls on an instance or element default to
+one quarter of that robot model's largest XY bounds extent, in metres. Bounds
+come from `EntityInstance.meta.root_bounds`: authored `RobotData.rootBounds`
+when present, otherwise mesh bounds transformed through the GLB node tree.
+These are model bounds, so joint motion does not resize the controls each frame.
+A per-control `size` supplied by `add` or `configure` wins, followed by a
+`ControlSize` override on the camera, then the instance default.
+
+A goal has no robot association and keeps the 0.25 m transform default; hosts
+should supply `size` for goals on small robots. Models with absent, zero,
+negative or non-finite extents keep the shared 0.25 m transform / 0.2 m joint
+defaults. XY extents are the existing shared metadata contract; a tall narrow
+model may need a host override until a three-dimensional bounds contract exists.
+
+At overlapping controls, a press takes the displayed hovered handle if the
+pointer has stayed at the same position and that handle remains reachable,
+visible and interactive. A moved pointer is hit-tested afresh. This applies
+to primary drags and the host's non-primary `controlPress` events.
+
 ### Events
 
 - **`overlay`**: element and gizmo boxes on screen, and the gizmo under the
@@ -314,7 +364,8 @@ no pointer.
   animatable that moves it (the `joint` a joint control names), its limits,
   and how it mimics another. It also carries `elements`, each element's id
   with the name its author gave it (`base_link`), so a host that knows a link
-  by name can find its id. `scene.robots` keeps what each event said: a
+  by name can find its id, and `issues`, what its GLB had that a repair
+  fixes. `scene.robots` keeps what each event said: a
   robot's event can come before a page has set its handler. `load`'s promise
   resolves from it.
 - **`ready`**: a robot showing in its `instance` has been drawn as it will
@@ -325,9 +376,11 @@ no pointer.
   nothing in view is ready at once. `drawn` is false when the scene gave up
   waiting to see it drawn, after 600 frames.
 - **`loadFailed`**: a load into an `instance` that did not finish, with its
-  `key` and the `error`: the GLB could not be loaded, a later load into the
-  same instance replaced it, or the instance was unloaded. `load`'s promise
-  rejects from it.
+  `key`, the `error`, its `reason` (`failed`, `replaced` or `unloaded`) and
+  the GLB's `issues`: the GLB could not be loaded, a later load into the same
+  instance replaced it, or the instance was unloaded. `load`'s promise rejects from it, with a `LoadError` for a GLB
+  the scene refused or could not load; a load its instance's unload cancelled
+  rejects at once with a plain `Error`.
 
 ### Poses
 

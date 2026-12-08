@@ -726,6 +726,7 @@ mod tests {
             kind: JointKind::Revolute,
             axis: Vec3::X,
             child_node: 0,
+            node_name: "joint".into(),
             child: "head".into(),
             animatable: Some(TILT.into()),
             mimic: None,
@@ -743,6 +744,7 @@ mod tests {
             glb: String::new(),
             meta: Default::default(),
             joints: vec![tilt()],
+            issues: Vec::new(),
         }
     }
 
@@ -1427,6 +1429,33 @@ mod tests {
                 .is_none(),
             "the copy went with its robot"
         );
+    }
+
+    #[test]
+    fn out_of_range_joint_writes_reach_the_transform_and_gizmo() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .add_message::<RequestRedraw>()
+            .add_plugins(ValuesPlugin);
+        let node = showing(&mut app, "a");
+        let control = app
+            .world_mut()
+            .spawn(JointGizmo::new(
+                node,
+                Entity::PLACEHOLDER,
+                arora_visuals::joint_gizmo::JointMotion::Turn,
+                Dir3::X,
+                -1.0,
+                1.0,
+                0.0,
+                Color::WHITE,
+            ))
+            .id();
+        write(&mut app, "a", 1.7);
+        app.update();
+        assert!((turned(&app, node) - 1.7).abs() < 1e-5);
+        assert_eq!(app.world().get::<JointGizmo>(control).unwrap().value, 1.7);
     }
 
     /// A write lands on the robot it names and no other; one for a robot

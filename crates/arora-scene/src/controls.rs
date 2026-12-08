@@ -94,7 +94,43 @@ impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(arora_visuals::control::ControlsPlugin)
             .add_observer(use_controls_through)
+            .add_systems(
+                Update,
+                size_robot_controls
+                    .after(arora_visuals::instance::InstanceSystems::Index)
+                    .before(ControlSystems::Commands),
+            )
             .add_systems(ControlPass, resolve_joints.in_set(ControlSystems::Joints));
+    }
+}
+
+/// Default control size in metres, from the model's authored (or GLB-derived)
+/// XY bounds. Goals have no instance and retain the shared world-size default.
+/// Per-control and camera sizes take precedence over these instance defaults.
+fn size_robot_controls(
+    mut commands: Commands,
+    instances: Query<
+        (Entity, &arora_visuals::instance::EntityInstance),
+        Changed<arora_visuals::instance::EntityInstance>,
+    >,
+) {
+    for (entity, instance) in &instances {
+        commands
+            .entity(entity)
+            .insert(robot_control_size(instance.meta.root_bounds));
+    }
+}
+
+fn robot_control_size(bounds: Option<(f32, f32, f32, f32)>) -> ControlSize {
+    let size = bounds.and_then(|(_, _, width, height)| {
+        (width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0)
+            .then_some(width.max(height))
+            .filter(|extent| *extent > 0.0)
+            .map(|extent| GizmoSize::World(0.25 * extent))
+    });
+    ControlSize {
+        transform: size,
+        joint: size,
     }
 }
 
@@ -167,6 +203,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn robot_control_defaults_scale_with_bounds_and_reject_invalid_extents() {
+        let small = robot_control_size(Some((0.0, 0.0, 0.2, 0.3)));
+        let large = robot_control_size(Some((0.0, 0.0, 1.2, 0.6)));
+        assert_eq!(small.transform, Some(GizmoSize::World(0.075)));
+        assert_eq!(small.joint, small.transform);
+        assert_eq!(large.transform, Some(GizmoSize::World(0.3)));
+        for bounds in [
+            None,
+            Some((0.0, 0.0, 0.0, 0.0)),
+            Some((0.0, 0.0, f32::NAN, 0.3)),
+            Some((0.0, 0.0, 0.2, f32::INFINITY)),
+            Some((0.0, 0.0, -1.0, 0.3)),
+        ] {
+            assert_eq!(robot_control_size(bounds), ControlSize::default());
+        }
+    }
+
     fn no_turn() -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
@@ -181,6 +235,7 @@ mod tests {
             kind: JointKind::Revolute,
             axis: Vec3::X,
             child_node: 0,
+            node_name: "joint".into(),
             child: "head".into(),
             animatable: Some(TILT.into()),
             mimic: None,
@@ -202,6 +257,7 @@ mod tests {
             glb: String::new(),
             meta: Default::default(),
             joints: vec![tilt()],
+            issues: Vec::new(),
         }
     }
 

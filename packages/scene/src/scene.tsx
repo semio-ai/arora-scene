@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { mountScene, unmountScene, type SceneHandle } from "./load";
-import type { Backend, Pose, SceneEvent, SceneOptions } from "./types";
+import type { Backend, Pose, Repair, SceneEvent, SceneOptions } from "./types";
 
 /** A robot `<Scene>` shows in one instance. */
 export interface SceneRobot {
@@ -17,6 +17,11 @@ export interface SceneRobot {
   key: string;
   /** Where it stands when it loads, Z up, in metres; the origin if absent. */
   pose?: Pose;
+  /**
+   * The repairs to make to `glb` before it loads; none if absent. Like a
+   * new `glb`, a new `repair` under the same key changes nothing.
+   */
+  repair?: Repair[];
 }
 
 export interface SceneProps {
@@ -103,7 +108,11 @@ export function Scene({
       if (asked.current.get(id) === robot.key) continue;
       asked.current.set(id, robot.key);
       scene
-        .load(id, robot.glb, { key: robot.key, pose: robot.pose })
+        .load(id, robot.glb, {
+          key: robot.key,
+          pose: robot.pose,
+          repair: robot.repair,
+        })
         .catch((error: unknown) =>
           onError ? onError(error) : console.error(error),
         );

@@ -26,7 +26,7 @@ use arora_scene::controls::{
 };
 use arora_scene::controls::{Pose, ScenePose};
 use arora_scene::redraw::RedrawOnChangePlugin;
-use arora_scene::robots::{Outcome, RobotLoad, RobotRequest, RobotRequests};
+use arora_scene::robots::{Outcome, Repair, RobotLoad, RobotRequest, RobotRequests};
 use arora_scene::stage::{BelowFloor, Environment, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{SceneOptions, ScenePlugin};
@@ -147,6 +147,10 @@ struct LoadOptions {
     /// Where the robot stands, Z up, in metres. Absent, it stands where the
     /// robot it replaces stood, or at the origin.
     pose: Option<Pose>,
+    /// The repairs to make to the GLB before it loads (`"nodeTransforms"`,
+    /// `"zeroVertexColours"`). None is made unasked; the load's events report
+    /// what the GLB had either way, so the page can offer a repair.
+    repair: Vec<Repair>,
 }
 
 /// Loads the robot in `glb` into the instance `instance`, the page's own name
@@ -166,10 +170,14 @@ pub fn load(instance: String, glb: Vec<u8>, options: String) -> Result<(), JsVal
     let Some(served) = robots.as_mut() else {
         return Err(error("the scene is not mounted yet"));
     };
+    // Repaired before it is named, so the same repaired bytes share a path
+    // and a load of them is served what the asset server already holds.
+    let (glb, issues) = arora_scene::robots::repair(glb, &options.repair);
     let path = content_path(&glb);
     let mut load = RobotLoad::read(instance, options.key, asset_id(&path), &glb)
-        .map_err(|e| error(format!("{e:#}")))?;
+        .map_err(|e| load_error(format!("{e:#}"), &issues))?;
     load.pose = options.pose;
+    load.asset.issues = issues;
     served.serve(&path, glb);
     REQUESTS
         .lock()
@@ -424,6 +432,20 @@ fn mark(_name: &str) {
 
 fn error(message: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&message.to_string())
+}
+
+/// A load refused at once, as an `Error` carrying what its GLB had that a
+/// repair fixes, so the page can offer the repair as it can for a load that
+/// fails later (`loadFailed`).
+fn load_error(message: String, issues: &[arora_scene::robots::Issue]) -> JsValue {
+    let refused = js_sys::Error::new(&message);
+    let issues: Vec<IssueInfo> = issues.iter().map(IssueInfo::from).collect();
+    if let Ok(json) = serde_json::to_string(&issues) {
+        if let Ok(issues) = js_sys::JSON::parse(&json) {
+            let _ = js_sys::Reflect::set(&refused, &JsValue::from_str("issues"), &issues);
+        }
+    }
+    refused.into()
 }
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);
@@ -723,6 +745,8 @@ enum SceneEvent<'a> {
         key: Option<&'a str>,
         joints: Vec<JointInfo<'a>>,
         elements: Vec<ElementInfo<'a>>,
+        /// What its GLB had that a repair fixes; empty for a clean GLB.
+        issues: Vec<IssueInfo>,
     },
     /// A robot showing in its instance has been drawn as it will be: every
     /// mesh of it in the camera's view with its pipeline compiled (or failed
@@ -737,10 +761,36 @@ enum SceneEvent<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<&'a str>,
         error: &'a str,
+        /// Why: `failed` when the GLB could not be loaded, `replaced` or
+        /// `unloaded` when the page's own later request ended it.
+        reason: &'static str,
+        /// What its GLB had that a repair fixes: an unrepaired
+        /// `nodeTransforms` is why Bevy refuses a GLB.
+        issues: Vec<IssueInfo>,
     },
     /// A press with a button other than the primary on a control, which the
     /// page acts on as it likes.
     ControlPress(&'a ControlPress),
+}
+
+/// A defect a load found in its GLB, as the page sees it: the repair that
+/// fixes it (the name `load`'s `repair` option takes), how many places it is
+/// in, and whether this load made the repair.
+#[derive(Serialize)]
+struct IssueInfo {
+    repair: Repair,
+    count: usize,
+    repaired: bool,
+}
+
+impl From<&arora_scene::robots::Issue> for IssueInfo {
+    fn from(issue: &arora_scene::robots::Issue) -> Self {
+        Self {
+            repair: issue.repair,
+            count: issue.count,
+            repaired: issue.repaired,
+        }
+    }
 }
 
 /// An element as the page sees it: its id, which writes, poses and picks
@@ -966,6 +1016,7 @@ fn emit_events(
                 key,
                 joints,
                 elements,
+                issues,
                 ..
             } => SceneEvent::Loaded {
                 instance,
@@ -975,16 +1026,24 @@ fn emit_events(
                     .iter()
                     .map(|(id, name)| ElementInfo { id, name })
                     .collect(),
+                issues: issues.iter().map(IssueInfo::from).collect(),
             },
             Outcome::Failed {
                 instance,
                 key,
                 error,
+                issues,
                 ..
             } => SceneEvent::LoadFailed {
                 instance,
                 key: key.as_deref(),
                 error,
+                reason: match error.as_str() {
+                    arora_scene::robots::REPLACED => "replaced",
+                    arora_scene::robots::UNLOADED => "unloaded",
+                    _ => "failed",
+                },
+                issues: issues.iter().map(IssueInfo::from).collect(),
             },
         });
     }

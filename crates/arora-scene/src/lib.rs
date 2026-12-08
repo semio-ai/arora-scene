@@ -740,13 +740,26 @@ pub fn load_from_file(
             return;
         }
     };
-    let load = match robots::RobotLoad::read(String::new(), None, robot_glb.to_string(), &bytes) {
+    // The asset server reads the file itself, so a repair made here would not
+    // reach it: what the file needs is reported, for the CLI that fixes files.
+    let (bytes, issues) = robots::repair(bytes, &[]);
+    for issue in &issues {
+        log::warn!(
+            "{robot_glb} has {} place(s) needing the {:?} repair; \
+             `arora-import --diagnose {robot_glb}` names the fix",
+            issue.count,
+            issue.repair
+        );
+    }
+    let mut load = match robots::RobotLoad::read(String::new(), None, robot_glb.to_string(), &bytes)
+    {
         Ok(load) => load,
         Err(error) => {
             log::error!("could not read what {robot_glb} declares: {error:#}");
             return;
         }
     };
+    load.asset.issues = issues;
     log::info!(
         "{} declares {} elements and {} animatables",
         robot_glb,
@@ -1835,6 +1848,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 })
                 .id();
             app.world_mut().spawn((
@@ -1909,6 +1923,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 Transform::default(),
             ))
@@ -1967,6 +1982,7 @@ mod tests {
                 glb: String::new(),
                 meta: Default::default(),
                 joints: Vec::new(),
+                issues: Vec::new(),
             })
             .id();
         let cube = |x: f32| {
@@ -2031,6 +2047,7 @@ mod tests {
                     glb: String::new(),
                     meta: Default::default(),
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 robots::Incoming,
             ))

@@ -33,7 +33,6 @@ pub struct SpawnedScene<'w, 's> {
     names: Query<'w, 's, &'static Name>,
     meshes: Query<'w, 's, Entity, With<Mesh3d>>,
     morphs: Query<'w, 's, Entity, With<MorphWeights>>,
-    transforms: Query<'w, 's, &'static Transform>,
 }
 
 /// A robot root not indexed yet. An incoming robot is indexed once its swap
@@ -181,20 +180,17 @@ pub fn index_instances(
             }
         }
 
-        // Every joint whose value is animated, bound to the body it moves
-        // as that body stands now: the rest every pose is taken from.
+        // RobotData lives on the motion node, below the fixed joint origin
+        // and above the authored body transform. Its zero frame is identity,
+        // regardless of the motion baked into the exported GLB.
         let mut rig = JointRig::default();
         for joint in &asset.joints {
-            let (Some(animatable), Some(body)) = (
-                &joint.animatable,
-                elements.get(&joint.child).map(|e| e.node),
-            ) else {
+            let (Some(animatable), Some(body)) =
+                (&joint.animatable, by_name.get(&joint.node_name).copied())
+            else {
                 continue;
             };
-            let Ok(rest) = scene.transforms.get(body) else {
-                continue;
-            };
-            if let Some(binding) = JointBinding::new(joint, body, *rest) {
+            if let Some(binding) = JointBinding::new(joint, body, Transform::IDENTITY) {
                 rig.0.entry(animatable.clone()).or_default().push(binding);
             }
         }
@@ -256,6 +252,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 Loading {
                     instance: "a".into(),
@@ -277,6 +274,84 @@ mod tests {
             .add_systems(Update, index_instances);
         app.world_mut().spawn(OrbitCamera);
         app
+    }
+
+    /// Studio exports the current motion on the RobotData node; its default
+    /// is only host metadata. Model an export at 0.8 with a default of 0.3,
+    /// and a mimic export at -0.7 (leader * -1 + 0.1).
+    #[test]
+    fn exported_motion_and_defaults_do_not_move_the_joint_zero_frame() {
+        let mut app = indexing();
+        let root = loaded_robot(&mut app, "Head");
+        let body = app
+            .world_mut()
+            .query::<(Entity, &Name)>()
+            .iter(app.world())
+            .find(|(_, name)| name.as_str() == "Head")
+            .unwrap()
+            .0;
+        let origin_pose =
+            Transform::from_xyz(0.2, 0.4, 0.6).with_rotation(Quat::from_rotation_x(0.4));
+        let body_pose =
+            Transform::from_xyz(0.03, 0.02, -0.01).with_rotation(Quat::from_rotation_y(0.2));
+        let origin = app.world_mut().spawn((origin_pose, ChildOf(root))).id();
+        let motion = app
+            .world_mut()
+            .spawn((
+                Name::new("Joint"),
+                Transform::from_rotation(Quat::from_rotation_z(0.8)),
+                ChildOf(origin),
+            ))
+            .id();
+        app.world_mut()
+            .entity_mut(body)
+            .insert((body_pose, ChildOf(motion)));
+        // Parse an exported model, including a named motion node and its
+        // independent child body; the export pose differs from the default.
+        let json = serde_json::json!({"nodes": [
+            {"name":"Joint", "rotation":[0,0,0.3894183423,0.9210609940], "children":[1],
+             "extensions":{"RobotData":{"id":"joint", "type":"revolute", "child":"head",
+                "axis":{"x":0,"y":0,"z":1}, "features":{"jointValue":{"animated":true,
+                "value":{"id":"value", "default":0.3,"constraints":{"min":-0.5,"max":0.5}}}}}}},
+            {"name":"Head", "translation":[0.03,0.02,-0.01],
+             "extensions":{"RobotData":{"id":"head","type":"body"}}}
+        ]});
+        let mut chunk = serde_json::to_vec(&json).unwrap();
+        chunk.resize(chunk.len().div_ceil(4) * 4, b' ');
+        let mut bytes = b"glTF".to_vec();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(20 + chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(b"JSON");
+        bytes.extend_from_slice(&chunk);
+        let joints = crate::robot::find_joints(&bytes).unwrap();
+        app.world_mut().get_mut::<RobotAsset>(root).unwrap().joints = joints;
+        app.update();
+        let binding = &app.world().get::<JointRig>(root).unwrap().0["value"][0];
+        assert_eq!(binding.body, motion, "move RobotData, not its child body");
+        assert!(
+            (binding.value_of(app.world().get::<Transform>(motion).unwrap()) - 0.8).abs() < 1e-6
+        );
+        // Out-of-range writes replace exported motion, with no default delta.
+        let posed = binding.pose(binding.joint_value(1.2));
+        assert!(posed.rotation.abs_diff_eq(Quat::from_rotation_z(1.2), 1e-6));
+        assert!((binding.value_of(&posed) - 1.2).abs() < 1e-6);
+        let mut mimic = app.world().get::<RobotAsset>(root).unwrap().joints[0].clone();
+        mimic.mimic = Some((-1.0, 0.1));
+        let follower = JointBinding::new(&mimic, motion, Transform::IDENTITY).unwrap();
+        assert!(follower
+            .pose(follower.joint_value(0.8))
+            .rotation
+            .abs_diff_eq(Quat::from_rotation_z(-0.7), 1e-6));
+        assert_eq!(*app.world().get::<Transform>(origin).unwrap(), origin_pose);
+        assert_eq!(*app.world().get::<Transform>(body).unwrap(), body_pose);
+        let expected = origin_pose * posed * body_pose;
+        app.world_mut().entity_mut(motion).insert(posed);
+        let actual = *app.world().get::<Transform>(origin).unwrap()
+            * *app.world().get::<Transform>(motion).unwrap()
+            * *app.world().get::<Transform>(body).unwrap();
+        assert!(actual.translation.abs_diff_eq(expected.translation, 1e-6));
+        assert!(actual.rotation.abs_diff_eq(expected.rotation, 1e-6));
     }
 
     /// A loaded robot whose scene never shows a node its declaration names
@@ -345,6 +420,7 @@ mod tests {
                     glb: String::new(),
                     meta,
                     joints: Vec::new(),
+                    issues: Vec::new(),
                 },
                 Loading {
                     instance: "a".into(),

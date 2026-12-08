@@ -34,6 +34,8 @@ log = { workspace = true }
 
 # The GLB extension parse, and the asset semantics above it.
 arora-visuals = { workspace = true, features = ["view", "view_gizmo", "camera_input"] }
+# Diagnosing a robot's GLB on load, and the repairs a host may ask for.
+arora-import = { workspace = true }
 
 # What the scene draws with, named one by one rather than through Bevy's
 # collections, which each bring more than they say: `3d_bevy_render` brings
