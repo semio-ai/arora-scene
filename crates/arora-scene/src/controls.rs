@@ -1080,6 +1080,7 @@ mod tests {
                     size: None,
                     ring_colors: None,
                     ring_axes: None,
+                    axes_frame: None,
                 },
             },
         );
@@ -1133,6 +1134,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 
@@ -1152,6 +1154,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 
@@ -1303,6 +1306,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         let configured = app.world().get::<TransformGizmo>(gizmo).unwrap();
@@ -1336,6 +1340,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         assert_eq!(
@@ -1373,6 +1378,7 @@ mod tests {
                     size: None,
                     ring_colors: None,
                     ring_axes: None,
+                    axes_frame: None,
                 },
             );
         };
@@ -1404,20 +1410,22 @@ mod tests {
         assert!(facing_one, "added facing the viewer");
     }
 
-    /// A highlight lights one handle, or every one, until it is turned off;
-    /// on a joint control it shows the control in hand.
+    /// A highlight lights one handle, or every one, at the strength it asks
+    /// for or else fully, until it is turned off; on a joint control it
+    /// draws the control that strongly toward its in-hand look.
     #[test]
     fn a_highlight_lights_a_handle_or_the_whole_control() {
         let (mut app, body) = scene();
         robot(&mut app, body);
         let gizmo = add_goal(&mut app, "goal", None);
-        let highlight = |app: &mut App, handle, on| {
+        let highlight = |app: &mut App, handle, on, strength| {
             send(
                 app,
                 ControlCommand::Highlight {
                     key: "goal".into(),
                     handle,
                     on,
+                    strength,
                 },
             );
             app.world()
@@ -1427,14 +1435,21 @@ mod tests {
                 .clone()
         };
         let ring = GizmoHandle::Ring(1);
-        assert_eq!(highlight(&mut app, Some(ring), true), vec![ring]);
-        assert_eq!(highlight(&mut app, Some(ring), true), vec![ring], "once");
-        assert_eq!(highlight(&mut app, Some(ring), false), vec![]);
         assert_eq!(
-            highlight(&mut app, None, true).len(),
+            highlight(&mut app, Some(ring), true, None),
+            vec![(ring, 1.0)]
+        );
+        assert_eq!(
+            highlight(&mut app, Some(ring), true, Some(0.4)),
+            vec![(ring, 0.4)],
+            "a new strength replaces the old"
+        );
+        assert_eq!(highlight(&mut app, Some(ring), false, None), vec![]);
+        assert_eq!(
+            highlight(&mut app, None, true, None).len(),
             GizmoHandle::ALL.len()
         );
-        assert_eq!(highlight(&mut app, None, false), vec![]);
+        assert_eq!(highlight(&mut app, None, false, None), vec![]);
 
         send(
             &mut app,
@@ -1454,10 +1469,11 @@ mod tests {
                 key: TILT.into(),
                 handle: None,
                 on: true,
+                strength: Some(0.5),
             },
         );
         let joint = only::<JointGizmo>(&mut app).unwrap();
-        assert!(app.world().get::<JointGizmo>(joint).unwrap().show_in_hand);
+        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().highlight, 0.5);
     }
 
     /// A highlight or a change sent in the frame its control is added applies
@@ -1479,6 +1495,7 @@ mod tests {
                 key: "goal".into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
             ControlCommand::Configure {
                 key: "goal".into(),
@@ -1491,6 +1508,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         ]);
         app.update();
@@ -1522,6 +1540,7 @@ mod tests {
                 key: "nobody".into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
         );
         send(
@@ -1537,6 +1556,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         send(
@@ -1569,6 +1589,7 @@ mod tests {
                 key: TILT.into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
         );
         assert_eq!(app.world().resource::<ControlCommands>().0.len(), 1);
@@ -1587,7 +1608,7 @@ mod tests {
         );
         app.update();
         let joint = only::<JointGizmo>(&mut app).unwrap();
-        assert!(app.world().get::<JointGizmo>(joint).unwrap().show_in_hand);
+        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().highlight, 1.0);
     }
 
     fn configure(key: &str, opacity: Option<f32>, interactive: Option<bool>) -> ControlCommand {
@@ -1602,6 +1623,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 

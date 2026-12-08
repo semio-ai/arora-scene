@@ -234,6 +234,17 @@ export type Control =
         [number, number, number],
       ];
       /**
+       * The frame the arrows, squares and balls stand in, where it is not the
+       * world's or, when `local`, the target's own: its turn as
+       * `[x, y, z, w]` in the driver's frame, as a pose's rotation is. A host
+       * editing a value kept in a frame of its own (a goal held in a robot's
+       * base frame, say) gives that frame, so each arrow moves the value along
+       * one of its axes and a drag reads that axis's change. The rings keep
+       * to `local` and `ringAxes`. In the world's, or the target's own when
+       * `local`, when absent.
+       */
+      axesFrame?: [number, number, number, number];
+      /**
        * Turns each arrow, with its square and ball, to the side of its axis
        * facing the camera. Absent, they stay on the positive side, so each
        * arrow shows which way its axis runs.
@@ -350,8 +361,9 @@ export type ControlCommand =
     }
   /**
    * Changes a control in place: a joint control's `color`, a transform
-   * control's `colors`, `ringColors`, `ringAxes`, `local` and `faceViewer`, and for either `size`,
-   * `opacity` and `interactive`. What is absent stays as it is.
+   * control's `colors`, `ringColors`, `ringAxes`, `axesFrame`, `local` and
+   * `faceViewer`, and for either `size`, `opacity` and `interactive`. What is
+   * absent stays as it is.
    */
   | {
       op: "configure";
@@ -374,6 +386,14 @@ export type ControlCommand =
         [number, number, number],
         [number, number, number],
       ];
+      /**
+       * The frame a transform control's arrows stand in from now on, as an
+       * add takes it, or `null` to stand them as `local` says again. Cheap to
+       * send every frame it moves, as `ringAxes` are; the same frame again
+       * changes nothing on the control, but every configure wakes the scene
+       * for a frame, so send it only when it changes.
+       */
+      axesFrame?: [number, number, number, number] | null;
       local?: boolean;
       faceViewer?: boolean;
       size?: ControlSize;
@@ -393,12 +413,24 @@ export type ControlCommand =
       interactive?: boolean;
     }
   /**
-   * Draws a control as the one under the pointer is drawn, or stops: for a
-   * host pointing at it from elsewhere, such as its row in a list. `handle`
-   * names one handle of a transform control, as the overlay names it; the
-   * whole control when absent.
+   * Draws a control toward the look of the one under the pointer, or stops:
+   * for a host pointing at it from elsewhere, such as its row in a list.
+   * `handle` names one handle of a transform control, as the overlay names
+   * it; the whole control when absent. `strength`, from 0 to 1, is how far
+   * toward that look it is drawn while `on`: all the way when absent. A
+   * transform handle part way keeps its resting shape and takes that share
+   * of the in-hand colour and opacity; a joint control part way shows its
+   * in-hand look over its resting one at that share of its opacity. A later
+   * highlight for the same handle, or the whole control, replaces the
+   * strength.
    */
-  | { op: "highlight"; key: string; handle?: GizmoHandle; on: boolean };
+  | {
+      op: "highlight";
+      key: string;
+      handle?: GizmoHandle;
+      on: boolean;
+      strength?: number;
+    };
 
 /**
  * The modifier keys held, as the host has them. The scene cannot read them

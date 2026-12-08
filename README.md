@@ -330,10 +330,16 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   hand ends. A host's `highlight` still shows on it. The scene knows nothing
   of why: a host that plays a timeline, say, dims and stills its controls
   while it plays, and turns them back when it stops.
-- **`highlight` draws a control as the one under the pointer is drawn**, until
-  turned off, for a host pointing at it from elsewhere, such as its row in a
-  list. `handle` names one handle of a transform control, as the overlay names
-  it; the whole control when absent. The pointer's own hover works as ever.
+- **`highlight` draws a control toward the look of the one under the
+  pointer**, until turned off, for a host pointing at it from elsewhere, such
+  as its row in a list. `handle` names one handle of a transform control, as
+  the overlay names it; the whole control when absent. `strength`, from 0 to
+  1, says how far: all the way, the look of the one under the pointer, when
+  absent. The pointer's own hover works as ever.
+- **`axesFrame` stands a transform control's arrows in a frame of the
+  driver's choosing**, such as the frame a value is kept in, while its rings
+  keep to `local` and `ringAxes`. `configure` with `axesFrame: null` stands
+  them back as `local` says.
 - **A control on a robot still loading waits for it**, in order, with the
   commands sent after it; `remove` cancels anything still waiting under its
   key, and `setPose`, `configure` and `highlight` on a control added in the
