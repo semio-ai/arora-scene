@@ -345,8 +345,10 @@ scene.control({ op: "remove", key: "left-hand-goal" });
   key, and `setPose`, `configure` and `highlight` on a control added in the
   same frame apply once it exists. A control on an instance nothing is
   loading is refused.
-- **`show` is the driver's.** The scene also hides controls on its own account
-  (on a ghosted robot), and shows one only when neither wants it hidden.
+- **`show` is the driver's, and only the driver's.** A control shows exactly
+  when its driver has not hidden it; a ghosted robot's controls show and take
+  the pointer as any other's. The ghost look and whether controls show are
+  separate choices.
 
 ### Annotations
 

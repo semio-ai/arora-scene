@@ -1854,12 +1854,11 @@ mod tests {
         assert_eq!(opacity, 0.25);
     }
 
-    /// A control added to a ghosted robot is hidden from its first frame, so
-    /// an opacity sent the frame after takes hold at once.
+    /// A control added to a ghosted robot shows and takes the pointer as on
+    /// any other, until its driver hides it.
     #[test]
-    fn a_control_added_on_a_ghost_takes_an_opacity_at_once() {
+    fn a_control_added_on_a_ghost_shows_until_its_driver_hides_it() {
         let (mut app, body) = scene();
-        app.add_plugins(crate::hide_ghosted_controls);
         robot(&mut app, body);
         app.world_mut()
             .entity_mut(body)
@@ -1877,13 +1876,25 @@ mod tests {
             },
         );
         let joint = only::<JointGizmo>(&mut app).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(joint),
+            Some(&Visibility::Inherited),
+            "a ghost's control shows"
+        );
+        assert!(app.world().get::<JointGizmo>(joint).unwrap().interactive);
+        send(
+            &mut app,
+            ControlCommand::Show {
+                key: TILT.into(),
+                visible: false,
+            },
+        );
         assert_eq!(
             app.world().get::<Visibility>(joint),
             Some(&Visibility::Hidden),
-            "hidden in the frame it is added"
+            "its driver hides it"
         );
-        send(&mut app, configure(TILT, Some(0.25), None));
-        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().opacity, 0.25);
     }
 
     /// A joint control fades as a transform control does.
@@ -1989,10 +2000,9 @@ mod tests {
         assert_eq!(opacity, 0.25);
     }
 
-    /// Hidden by a ghosting rather than by its host, a control takes an
-    /// opacity at once as well.
+    /// A robot ghosted after its control is added leaves the control shown.
     #[test]
-    fn a_control_hidden_by_a_ghosting_takes_an_opacity_at_once() {
+    fn ghosting_a_robot_leaves_its_controls_shown() {
         let (mut app, body) = scene();
         robot(&mut app, body);
         send(
@@ -2010,12 +2020,15 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(gizmo),
-            Some(&Visibility::Hidden),
-            "hidden with its robot"
+            Some(&Visibility::Inherited),
+            "shown on its ghosted robot"
         );
-        send(&mut app, configure("whole", Some(0.25), None));
-        let opacity = app.world().get::<TransformGizmo>(gizmo).unwrap().opacity;
-        assert_eq!(opacity, 0.25);
+        assert!(
+            app.world()
+                .get::<TransformGizmo>(gizmo)
+                .unwrap()
+                .interactive
+        );
     }
 
     /// An opacity outside 0 to 1 is held to it, rather than reaching the
