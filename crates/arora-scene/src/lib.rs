@@ -25,6 +25,7 @@ pub mod ghosts;
 pub mod hidden;
 pub mod instance;
 pub mod joints;
+pub mod morphs;
 pub mod mounts;
 pub mod ready;
 pub mod redraw;
@@ -256,6 +257,7 @@ impl Plugin for ScenePlugin {
             ready::ReadyPlugin,
             screens::ScreensPlugin,
             mounts::MountsPlugin,
+            morphs::MorphDescriptorsPlugin,
         ))
         .add_plugins(hide_ghosted_controls)
         .init_resource::<WashChoice>()
