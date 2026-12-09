@@ -307,7 +307,39 @@ impl Plugin for FacesPlugin {
         )
         .add_systems(Update, observe_layer.after(FaceLayerSystems))
         .add_systems(Update, wake_for_pending_faces.after(observe_layer))
-        .add_systems(Update, wake_for_targets.after(FaceTargetSystems));
+        .add_systems(Update, wake_for_targets.after(FaceTargetSystems))
+        .add_systems(PostUpdate, multisample_faces);
+    }
+}
+
+/// The multisampling a face camera draws with at full detail.
+const FACE_MSAA: Msaa = Msaa::Sample4;
+
+/// Face cameras draw with [`FACE_MSAA`] at full detail. The face layer spawns
+/// them with none, and a face is flat shapes whose edges are all there is to
+/// see: drawn without multisampling, every edge steps from pixel to pixel of
+/// the screen's target. Reduced detail turns multisampling off on every
+/// camera, a face's among them, and this leaves them so.
+fn multisample_faces(
+    options: Option<Res<arora_scene::SceneOptions>>,
+    faces: Res<Faces>,
+    index: Res<InstanceIndex>,
+    instances: Query<&EntityInstance, Without<RobotAsset>>,
+    mut cameras: Query<&mut Msaa>,
+) {
+    if options.is_some_and(|options| options.detail == arora_scene::Detail::Reduced) {
+        return;
+    }
+    for face in faces.0.keys() {
+        let Some(instance) = index
+            .current(face)
+            .and_then(|root| instances.get(root).ok())
+        else {
+            continue;
+        };
+        if let Ok(mut msaa) = cameras.get_mut(instance.camera) {
+            msaa.set_if_neq(FACE_MSAA);
+        }
     }
 }
 
@@ -881,6 +913,29 @@ pub(crate) mod tests {
             app.world().get::<RenderTarget>(camera),
             Some(RenderTarget::None { .. })
         ));
+    }
+
+    #[test]
+    fn a_face_camera_multisamples_at_full_detail_only() {
+        for (detail, expected) in [
+            (arora_scene::Detail::Full, FACE_MSAA),
+            (arora_scene::Detail::Reduced, Msaa::Off),
+        ] {
+            let mut app = app();
+            app.insert_resource(arora_scene::SceneOptions {
+                detail,
+                ..default()
+            });
+            load(&mut app, "face");
+            let root = wait_loaded(&mut app, "face");
+            app.update();
+            let camera = app.world().get::<EntityInstance>(root).unwrap().camera;
+            assert_eq!(
+                app.world().get::<Msaa>(camera),
+                Some(&expected),
+                "{detail:?}"
+            );
+        }
     }
 
     #[test]

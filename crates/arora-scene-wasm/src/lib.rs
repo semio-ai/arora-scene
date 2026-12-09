@@ -32,6 +32,7 @@ use arora_scene::renderer::{RendererHealth, RendererRecoveryPlugin};
 use arora_scene::robots::{
     Mount, MountOf, Outcome, Repair, RobotLoad, RobotRequest, RobotRequests,
 };
+use arora_scene::screens::ScreenPixelScale;
 use arora_scene::stage::{BelowFloor, Environment, Palette, Theme};
 use arora_scene::values::{ApplyValues, ValueWrite, ValueWrites};
 use arora_scene::{Detail, SceneOptions, ScenePlugin};
@@ -768,6 +769,13 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
     if let Some(sf) = opts.scale_factor {
         resolution.set_scale_factor_override(Some(sf));
     }
+    // Screens draw at the canvas's pixel density, so a face on one is as sharp
+    // as the robot around it.
+    let screen_pixels = ScreenPixelScale(
+        opts.scale_factor
+            .or_else(|| web_sys::window().map(|window| window.device_pixel_ratio() as f32))
+            .unwrap_or(1.0),
+    );
 
     #[cfg(feature = "bench")]
     let (still, cpu_preprocess, gizmo) = (
@@ -838,6 +846,7 @@ pub fn mount(canvas: String, options: String) -> Result<(), JsValue> {
         ..opts.scene_options()
     })
     .insert_resource(below)
+    .insert_resource(screen_pixels)
     .insert_resource(palette)
     .insert_resource(aurora)
     .insert_resource(DetailRequest {

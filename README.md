@@ -515,6 +515,13 @@ per screen, named or unnamed, keyed by the host's instance id and element id.
 A swap rebuilds the surfaces for the replacement robot; an unload releases
 the quads and their owned images, meshes and materials.
 
+A drawn target is the screen's declared size times `ScreenPixelScale`, which
+the browser handle sets to the page's `devicePixelRatio` (or `scaleFactor` when
+given), clamped to 1 through 3. The declared size is what the screen shows;
+the scale is how many target pixels cover each of its pixels on a
+high-density display, so a face drawn there is as sharp as the robot around
+it. Events still report the declared size.
+
 The browser's loaded event lists each screen's element id and pixel dimensions.
 A host supplies an ImageData or ImageBitmap with setScreenImage(instance, element,
 image), stretched to that screen; null restores its drawn target. Supplied images
@@ -568,7 +575,8 @@ confirmed scene state without queuing work. Unknown screens or values return
 `undefined`.
 
 Face cameras start with a black background, contain fit, unit zoom and ambient
-intensity pi/2. Their finite content layers are 2 through 30; scene layers 0/1 and
+intensity pi/2. At full detail they draw with 4× MSAA, since a face's flat
+shapes are all edges; reduced detail turns it off with every other camera's. Their finite content layers are 2 through 30; scene layers 0/1 and
 all shared view aids/masks from 31 upward remain separate.
 
 ## A control is meshes, not gizmo lines

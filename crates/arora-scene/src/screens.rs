@@ -150,6 +150,43 @@ pub struct ScreenState {
     pub face: Option<String>,
 }
 
+/// Target pixels per pixel of a screen's declared size.
+///
+/// A screen's declared size (metres times its pixels per metre) is the size of
+/// the image it shows, not of the patch of display it covers. A target drawn at
+/// that size and stretched over the quad shows each of its pixels as a block
+/// on a high-density display, so a host sets this to its device pixel ratio,
+/// the factor Studio's three.js screens draw at too. It is read when a
+/// surface's target is made. The scale is clamped to
+/// `1..=`[`Self::MAX`], which bounds a target's memory.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ScreenPixelScale(pub f32);
+
+impl Default for ScreenPixelScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+impl ScreenPixelScale {
+    /// Past this, a target costs more memory than it adds detail.
+    pub const MAX: f32 = 3.0;
+
+    /// The drawn target's size for `screen`, in pixels.
+    pub fn target_size(self, screen: &Screen) -> (u32, u32) {
+        let scale = if self.0.is_finite() {
+            self.0.clamp(1.0, Self::MAX)
+        } else {
+            1.0
+        };
+        let (width, height) = screen.texture_size();
+        (
+            (width as f32 * scale).round().max(1.0) as u32,
+            (height as f32 * scale).round().max(1.0) as u32,
+        )
+    }
+}
+
 /// Targets reserved by the native seam before the first instance is indexed.
 /// Only the first matching surface takes a reservation; other copies still
 /// get independent targets.
@@ -163,6 +200,7 @@ impl Plugin for ScreensPlugin {
         app.init_resource::<Screens>()
             .init_resource::<ReservedTargets>()
             .init_resource::<ScreenImages>()
+            .init_resource::<ScreenPixelScale>()
             .add_systems(
                 Update,
                 (sync_screens, apply_screen_images)
@@ -174,8 +212,8 @@ impl Plugin for ScreensPlugin {
 
 /// Make an initially blank drawn target in the theme's ground colour, ready
 /// both for a camera and for host-written pixels.
-fn drawn_target(screen: &Screen, colour: Color) -> Image {
-    let (width, height) = screen.texture_size();
+fn drawn_target(screen: &Screen, colour: Color, scale: ScreenPixelScale) -> Image {
+    let (width, height) = scale.target_size(screen);
     // Use an sRGB target itself, as the shared outline camera does. A plain
     // Rgba8Unorm camera target needs a second sRGB main-texture view, which
     // WebGL2 cannot create; an sRGB sampling view on a linear image is not
@@ -207,10 +245,15 @@ pub(crate) fn reserve_native_target(app: &mut App, glb: String, screen: &Screen)
         .unwrap_or_default()
         .look(theme)
         .ground;
+    let scale = app
+        .world()
+        .get_resource::<ScreenPixelScale>()
+        .copied()
+        .unwrap_or_default();
     let target = app
         .world_mut()
         .resource_mut::<Assets<Image>>()
-        .add(drawn_target(screen, colour));
+        .add(drawn_target(screen, colour, scale));
     app.world_mut()
         .resource_mut::<ReservedTargets>()
         .0
@@ -243,6 +286,7 @@ fn sync_screens(
     mut assets: SurfaceAssets,
     stage: Res<Stage>,
     palette: Res<Palette>,
+    scale: Res<ScreenPixelScale>,
     mut commands: Commands,
 ) {
     let mut wanted = HashMap::new();
@@ -307,9 +351,11 @@ fn sync_screens(
             .0
             .remove(&(glb.clone(), screen.element.clone()))
             .unwrap_or_else(|| {
-                assets
-                    .images
-                    .add(drawn_target(screen, palette.look(stage.theme).ground))
+                assets.images.add(drawn_target(
+                    screen,
+                    palette.look(stage.theme).ground,
+                    *scale,
+                ))
             });
         let mesh = assets
             .meshes
@@ -528,6 +574,28 @@ mod tests {
             );
         app.world_mut().spawn(crate::OrbitCamera);
         app
+    }
+
+    #[test]
+    fn a_pixel_scale_multiplies_each_drawn_target_within_its_bounds() {
+        for (scale, named, unnamed) in [
+            (2.0, (540, 1080), (80, 40)),
+            (10.0, (810, 1620), (120, 60)),
+            (0.5, (270, 540), (40, 20)),
+            (f32::NAN, (270, 540), (40, 20)),
+        ] {
+            let mut app = app();
+            app.insert_resource(ScreenPixelScale(scale));
+            robot(&mut app, "a", 0.25);
+            app.update();
+            let images = app.world().resource::<Assets<Image>>();
+            let size = |element| {
+                let image = images.get(&surface(&app, "a", element).target).unwrap();
+                (image.width(), image.height())
+            };
+            assert_eq!(size("named"), named, "named screen at scale {scale}");
+            assert_eq!(size("unnamed"), unnamed, "unnamed screen at scale {scale}");
+        }
     }
 
     fn robot(app: &mut App, instance: &str, width: f32) -> Entity {
