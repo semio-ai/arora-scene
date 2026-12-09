@@ -107,6 +107,7 @@ impl Choice {
             Choice::Theme(Theme::Light) => "light",
             Choice::Environment(Environment::Plain) => "plain",
             Choice::Environment(Environment::Sky) => "sky",
+            Choice::Environment(Environment::StillSky) => "still sky",
             Choice::Lighting(Lighting::World) => "world",
             Choice::Lighting(Lighting::Camera) => "camera",
             Choice::Mode(None) => "all",

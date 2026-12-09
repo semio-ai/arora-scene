@@ -38,7 +38,7 @@ use bevy::window::RequestRedraw;
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::aurora::AuroraCurtain;
-use crate::stage::{BelowFloor, Palette, Stage};
+use crate::stage::{BelowFloor, Environment, Palette, Stage};
 use crate::Glide;
 
 /// How the scene redraws when it is not changing.
@@ -205,14 +205,20 @@ fn request_redraw(mut owed: Owed, mut redraw: MessageWriter<RequestRedraw>) {
     }
 }
 
-/// Ticks at the aurora's rate while a curtain was in view last frame, and not
-/// at all otherwise.
+/// Ticks at the aurora's rate while an animated curtain was in view last
+/// frame. A still sky idles even while its curtains are visible.
 fn tick_for_aurora(
+    opts: Res<crate::SceneOptions>,
+    stage: Res<Stage>,
     rate: Res<Redraw>,
     curtains: Query<&ViewVisibility, With<AuroraCurtain>>,
     mut settings: ResMut<WinitSettings>,
 ) {
-    let wait = if rate.aurora_hz > 0.0 && curtains.iter().any(|seen| seen.get()) {
+    let wait = if opts.detail == crate::Detail::Full
+        && stage.environment == Environment::Sky
+        && rate.aurora_hz > 0.0
+        && curtains.iter().any(|seen| seen.get())
+    {
         Duration::from_secs_f32(1.0 / rate.aurora_hz)
     } else {
         Duration::MAX
@@ -227,6 +233,72 @@ fn tick_for_aurora(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_sky_adds_no_aurora_tick_even_with_visible_curtains() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.insert_resource(crate::SceneOptions::default());
+        world.insert_resource(Stage {
+            environment: Environment::Sky,
+            theme: crate::stage::Theme::Dark,
+            lighting: default(),
+        });
+        world.insert_resource(Redraw::default());
+        world.insert_resource(WinitSettings::default());
+        world.spawn((AuroraCurtain::default(), ViewVisibility::VISIBLE));
+        let tick = UpdateMode::reactive(Duration::from_secs_f32(1.0 / 30.0));
+        let idle = UpdateMode::reactive(Duration::MAX);
+
+        world.run_system_once(tick_for_aurora).unwrap();
+        assert_eq!(world.resource::<WinitSettings>().focused_mode, tick);
+        assert_eq!(world.resource::<WinitSettings>().unfocused_mode, tick);
+
+        world.resource_mut::<Stage>().environment = Environment::StillSky;
+        for _ in 0..3 {
+            world.run_system_once(tick_for_aurora).unwrap();
+            assert_eq!(world.resource::<WinitSettings>().focused_mode, idle);
+            assert_eq!(world.resource::<WinitSettings>().unfocused_mode, idle);
+        }
+
+        world.resource_mut::<Stage>().environment = Environment::Sky;
+        world.run_system_once(tick_for_aurora).unwrap();
+        assert_eq!(world.resource::<WinitSettings>().focused_mode, tick);
+        world.resource_mut::<Stage>().environment = Environment::Plain;
+        world.run_system_once(tick_for_aurora).unwrap();
+        assert_eq!(world.resource::<WinitSettings>().focused_mode, idle);
+    }
+
+    #[test]
+    fn reduced_sky_never_requests_a_timed_aurora_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(crate::SceneOptions {
+            detail: crate::Detail::Reduced,
+            ..default()
+        });
+        world.insert_resource(Stage {
+            environment: Environment::Sky,
+            theme: crate::stage::Theme::Dark,
+            lighting: default(),
+        });
+        world.insert_resource(Redraw::default());
+        world.insert_resource(WinitSettings::default());
+        world.spawn((AuroraCurtain::default(), ViewVisibility::VISIBLE));
+        let idle = UpdateMode::reactive(Duration::MAX);
+        for _ in 0..3 {
+            world.run_system_once(tick_for_aurora).unwrap();
+            assert_eq!(world.resource::<WinitSettings>().focused_mode, idle);
+            assert_eq!(world.resource::<WinitSettings>().unfocused_mode, idle);
+        }
+        world.resource_mut::<crate::SceneOptions>().detail = crate::Detail::Full;
+        world.run_system_once(tick_for_aurora).unwrap();
+        assert_eq!(
+            world.resource::<WinitSettings>().focused_mode,
+            UpdateMode::reactive(Duration::from_secs_f32(1.0 / 30.0))
+        );
+    }
 
     /// Taking a ghost off a mesh, which swaps its material back, owes a
     /// frame: the scene would otherwise idle on the ghost until something

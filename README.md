@@ -16,7 +16,7 @@ nothing.
 | -- | -- |
 | `crates/arora-scene` | The scene as a Bevy library, with no window and no browser in it, and the native tooling behind its `cli` feature: a test window, a tuning panel, offscreen timing. |
 | `crates/arora-scene-wasm` | The browser host: the wasm module the npm package loads. One build per GPU backend, because Bevy chooses its backend at compile time. |
-| `packages/scene` | `@semio/scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
+| `packages/scene` | `@semio-ai/arora-scene`: the wasm modules, a typed TypeScript API, and a React `<Scene>` component. Its `example/` pages drive the scene by hand and show its annotations. |
 
 The npm package is the product. The crates are its source and the native
 tools around it, and are not published.
@@ -25,9 +25,9 @@ tools around it, and are not published.
 
 ```
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.129   # must equal the wasm-bindgen crate in Cargo.lock
+cargo install wasm-bindgen-cli --version '=0.2.129' --locked # must equal Cargo.lock
 cd packages/scene
-npm install
+npm ci
 npm run build:wasm    # both backends into wasm/, about five minutes each from cold
 npm run dev           # the example page
 ```
@@ -38,19 +38,19 @@ build still works. A wasm-bindgen CLI at any other version than the crate's
 fails the build with a schema mismatch, so `WASM_BINDGEN` can point at a
 specific binary.
 
-**Using it from another project.** The package is not published yet, so
+**Using it from another project.** Until the first prerelease is published,
 depend on this checkout: build the wasm and the package (`npm run build:wasm`
-and `npm run build`), then `"@semio/scene": "file:<path>/packages/scene"`.
-The package's `exports` carry a `source` condition, so a bundler set to read
-it builds from `src/` rather than `dist/`. Either way the `wasm/` modules
-must be built first: they are generated, not committed.
+and `npm run build`), then `"@semio-ai/arora-scene": "file:<path>/packages/scene"`.
+The package exports its built `dist/` entry and types. Both `wasm/` backends
+must be built first: they are generated, not committed. Once a prerelease is
+published, pin its exact version, for example `"@semio-ai/arora-scene": "0.1.0-next.0"`.
 
-**Vite consumers:** exclude `@semio/scene` from dependency prebundling so
+**Vite consumers:** exclude `@semio-ai/arora-scene` from dependency prebundling so
 wasm-bindgen's relative WASM URL stays beside its glue module:
 
 ```ts
 optimizeDeps: {
-  exclude: ["@semio/scene"],
+  exclude: ["@semio-ai/arora-scene"],
   include: ["react", "react/jsx-runtime", "react-dom/client"],
 }
 ```
@@ -73,10 +73,57 @@ best.
 The workspace patches `bevy_pbr` so `StandardMaterial` draws on Safari's
 WebGPU; the root `Cargo.toml` says why and when to drop it.
 
+## Releasing the npm package
+
+Prereleases use `0.1.0-next.<n>` and the npm dist-tag `next`, leaving `latest`
+unchanged. A maintainer releases by pushing `scene-v<version>`, which must
+match `packages/scene/package.json` exactly. For example, after `0.1.0-next.0`,
+a person prepares the next version from the repository root:
+
+```sh
+npm pkg set --prefix packages/scene version=0.1.0-next.1
+git add packages/scene/package.json
+git commit -m "Release scene 0.1.0-next.1"
+git push origin HEAD
+```
+
+After that version commit is reviewed and on the release branch, a person
+runs these commands at that commit:
+
+```sh
+git tag scene-v0.1.0-next.1
+git push origin scene-v0.1.0-next.1
+```
+
+The workflow's `SCENE_PACKAGE_NAME` is the release-name setting; its current
+default is `@semio-ai/arora-scene`. Set that one value when the package name is
+settled. Before installing or building, the workflow applies it to the package
+manifest and the lockfile's root metadata. It checks the packed manifest against
+that value, so publishing and provenance use the same effective package name.
+
+Before the first release, ensure npm publishing access to
+`@semio-ai/arora-scene` and provide the repository secret `NPM_TOKEN` with access
+to that package. The workflow has `id-token: write` for npm provenance
+and publishes the scoped package publicly. Agents prepare the changes;
+maintainers create secrets and push release tags.
+
+The `Scene package` workflow checks the prerelease version and tag, installs
+exactly `wasm-bindgen-cli` 0.2.129, builds **both** backends with
+`npm run build:wasm`, runs `npm pack`, and publishes that CI-built archive
+with `npm publish --tag next --provenance --access public`. Pull requests that
+change the workflow or package manifest perform the same build and pack,
+then `npm publish --dry-run --tag next`; they receive no npm token and never
+publish. Check that pull-request run before releasing. Only a pushed,
+matching `scene-v*` tag can publish, and stable versions are refused.
+
+Published archives always come from CI. A local wasm build can embed local
+filesystem paths in panic messages; use local packs only for development,
+and never upload or publish one as a release.
+
 ## The JavaScript API
 
 ```ts
-import { Scene, type SceneHandle, type SceneEvent } from "@semio/scene";
+import { Scene, type SceneHandle, type SceneEvent } from "@semio-ai/arora-scene";
 
 <Scene
   robots={{                         // by the host's own id for each instance
@@ -364,8 +411,11 @@ to primary drags and the host's non-primary `controlPress` events.
   animatable that moves it (the `joint` a joint control names), its limits,
   and how it mimics another. It also carries `elements`, each element's id
   with the name its author gave it (`base_link`), so a host that knows a link
-  by name can find its id, and `issues`, what its GLB had that a repair
-  fixes. `scene.robots` keeps what each event said: a
+  by name can find its id, and `screens` in element order, each screen's
+  element id with its pixel `width` and `height` (metres times resolution,
+  1080 pixels per metre by default). A robot with no screens reports an empty
+  list. `issues` says what its GLB had that a repair fixes.
+  `scene.robots` keeps what each event said: a
   robot's event can come before a page has set its handler. `load`'s promise
   resolves from it.
 - **`ready`**: a robot showing in its `instance` has been drawn as it will
@@ -459,14 +509,75 @@ arora-visuals = { path = "/absolute/path/to/arora-visuals/crates/arora-visuals" 
 
 A `screen` in `RobotData` is `{width, height, resolution}` with no geometry — a
 declaration. **This crate owns the surface; whatever draws the content owns the
-pixels.** `mount_screen` sizes the texture from the screen's own metres and
-pixels-per-metre, builds the quad under the screen's glTF node, and hands back
-the `Handle<Image>`. Anything that can render into a Bevy image can fill it,
-and a screen nobody fills stays blank rather than failing.
+pixels.** Every robot load retains its screen declarations. Once an instance's
+element nodes are indexed, the scene builds one quad and drawn-target image
+per screen, named or unnamed, keyed by the host's instance id and element id.
+A swap rebuilds the surfaces for the replacement robot; an unload releases
+the quads and their owned images, meshes and materials.
+
+A drawn target is the screen's declared size times `ScreenPixelScale`, which
+the browser handle sets to the page's `devicePixelRatio` (or `scaleFactor` when
+given), clamped to 1 through 3. The declared size is what the screen shows;
+the scale is how many target pixels cover each of its pixels on a
+high-density display, so a face drawn there is as sharp as the robot around
+it. Events still report the declared size.
+
+The browser's loaded event lists each screen's element id and pixel dimensions.
+A host supplies an ImageData or ImageBitmap with setScreenImage(instance, element,
+image), stretched to that screen; null restores its drawn target. Supplied images
+survive a model swap and are dropped on explicit unload. screenState reads the
+confirmed current source without queuing a write. An untouched drawn target
+starts in the theme's palette ground colour.
+
+setMounts records a list once per instance, including face ids against declared
+screen elements. The list survives a swap; changing it requires unloading and
+reloading the instance. Instance mounts are reported as unsupported.
+
+A Rust host reads the current targets through `screens::Screens`.
+`mount_screen` remains a native compatibility seam: before startup it reserves
+the first screen's target, and the same runtime system attaches it to the
+first matching instance. Other screens and copies get independent targets.
+The returned handle belongs to that load; a host following later swaps reads
+the current target from `Screens`.
 
 The quad is parented to the node rather than placed at the world position that
 node resolves to: a screen is bolted to a robot that moves, so parenting means
 every joint above it carries it for free.
+
+### Faces on screens
+
+The browser handle loads a render-only face from `RobotData` and the host
+writes its animatables or element features through the same value call:
+
+```ts
+await scene.load("model", modelBytes);
+scene.setMounts("model", [{ element: "display", face: "face@model" }]);
+await scene.loadFace("face@model", faceBytes);
+scene.setValue("face@model", "aperture", 0.5);
+scene.screenState("model", "display"); // { source: "face", face: "face@model" }
+scene.faceValue("face@model", "aperture"); // last value received by the layer
+```
+
+Mounts can precede either load and are set once until the parent is unloaded.
+A model swap keeps them and targets the replacement screen image. Face and
+model ids share a namespace, including pending loads. `loadFace` settles on
+`faceLoaded` or `faceLoadFailed`; indexing confirms the animatable list, not
+GPU pixels. `unloadFace` rejects unfinished loads and retires the old target.
+No device or behavior runtime is started by this path.
+
+One loaded face owns one logical screen. Give distinct screens distinct face
+ids, even when their GLB bytes are shared. A still-valid owner stays; otherwise
+the first lexical `(instance, element)` pair wins. Repeated pairs are harmless;
+a conflicting second pair warns and its screen reports no face. A supplied
+page image wins while set and hides the owned face without transferring it;
+clearing the image restores the drawn face. `screenState` and `faceValue` read
+confirmed scene state without queuing work. Unknown screens or values return
+`undefined`.
+
+Face cameras start with a black background, contain fit, unit zoom and ambient
+intensity pi/2. At full detail they draw with 4× MSAA, since a face's flat
+shapes are all edges; reduced detail turns it off with every other camera's. Their finite content layers are 2 through 30; scene layers 0/1 and
+all shared view aids/masks from 31 upward remain separate.
 
 ## A control is meshes, not gizmo lines
 
@@ -494,14 +605,10 @@ Three rules hold the model together:
 
 ## Known gaps
 
-- **Nothing fills the screen yet.** The Vizij face renderer is not on
-  `arora-visuals`, so `mount_screen` hands back a texture no one writes. The
-  seam works; the content does not arrive through it yet.
-- **The native tool's screen and joint mounts read the GLB up front.**
-  `mount_screen` and `mount_joint` read it from disk before the app runs, so
-  they describe the robot the tool started with, not one swapped in later. The
-  browser package uses neither: its joint controls come from the robot being
-  shown.
+- **The native tool's joint mount reads the GLB up front.** `mount_joint`
+  describes the robot the tool started with, not one swapped in later. The
+  browser package does not use it: its joint controls come from the robot
+  being shown.
 - **Morph targets are not bound.** A robot's declaration carries none, and a
   morph animatable writes nothing.
 

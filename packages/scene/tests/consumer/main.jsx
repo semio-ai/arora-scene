@@ -1,6 +1,6 @@
 import React, { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Scene } from "@semio/scene";
+import { Scene } from "@semio-ai/arora-scene";
 
 const proof = (window.proof = {
   events: {},

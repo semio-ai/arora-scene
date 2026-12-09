@@ -16,11 +16,24 @@
 // falls, so curtains differ from one another and from moment to moment.
 
 import bevy_pbr::render::{
-    forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
 };
 import super::horizon::above_hills;
+
+// These generated ribbons carry uncompressed UVs only. Pulling in Bevy's
+// decompress_vertex would need mesh metadata and its runtime mesh_bindings,
+// although the curtain's position and normal both come from hang().
+struct CurtainVertex {
+    @location(2) uv: vec2<f32>,
+}
+
+struct CurtainFragment {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
 
 struct Aurora {
     // The gradient from the lower edge up; see `Aurora::colours`.
@@ -33,6 +46,8 @@ struct Aurora {
     colour_scale: f32,
     colour_speed: f32,
     colour_lift: f32,
+    // Negative follows the view clock; otherwise holds this time in seconds.
+    time: f32,
     _padding: vec3<f32>,
     // offset, from, to, lift; height, bend, bends, phase; wave, speed,
     // altitude: see `Curtain` and `Aurora`.
@@ -46,6 +61,13 @@ struct Aurora {
 
 const TAU: f32 = 6.283185307;
 const PI: f32 = 3.141592654;
+
+fn aurora_time() -> f32 {
+    if aurora.time < 0.0 {
+        return globals.time;
+    }
+    return aurora.time;
+}
 
 // Where a point of the curtain is now: `along` it from nought to one, on its
 // lower edge (`up` nought) or its upper (`up` one). The ribbon sways side to
@@ -61,7 +83,7 @@ fn hang(along: f32, up: f32) -> vec3<f32> {
     let bends = aurora.form.z;
     let phase = aurora.form.w;
     let wave = aurora.motion.x;
-    let t = globals.time * aurora.motion.y * TAU;
+    let t = aurora_time() * aurora.motion.y * TAU;
     let altitude = aurora.motion.z;
     let lag = 0.5 * up;
     let sway = wave * sin(TAU * 2.3 * along + t + phase + lag)
@@ -74,8 +96,7 @@ fn hang(along: f32, up: f32) -> vec3<f32> {
 }
 
 @vertex
-fn vertex(vertex_in: Vertex) -> VertexOutput {
-    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+fn vertex(vertex: CurtainVertex) -> CurtainFragment {
     let along = vertex.uv.x;
     let up = vertex.uv.y;
     let position = hang(along, up);
@@ -89,7 +110,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     if (dot(normal, normal) < 1e-12) {
         normal = aurora.right.xyz;
     }
-    var out: VertexOutput;
+    var out: CurtainFragment;
     out.world_position = vec4(position, 1.0);
     out.position = position_world_to_clip(position);
     out.world_normal = normalize(normal);
@@ -146,10 +167,10 @@ fn gradient(g: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(in: CurtainFragment) -> @location(0) vec4<f32> {
     let along = in.uv.x;
     let up = in.uv.y;
-    let time = globals.time;
+    let time = aurora_time();
 
     // Every edge fades out over a wide band, so no curtain has a line where it
     // stops: the lower edge is the brightest part but still not a hard one,

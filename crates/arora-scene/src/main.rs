@@ -318,9 +318,12 @@ fn main() {
     })
     .add_plugins(ScenePlugin)
     .insert_resource(SceneOptions {
+        detail: arora_scene::Detail::Full,
         still: cli.still,
         angle: cli.angle,
         pitch: cli.pitch,
+        inertia: false,
+        readout: true,
         shadows: !cli.no_shadows,
         marker: cli.marker,
         unique_materials: cli.unique_materials,
