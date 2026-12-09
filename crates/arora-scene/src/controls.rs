@@ -1080,6 +1080,7 @@ mod tests {
                     size: None,
                     ring_colors: None,
                     ring_axes: None,
+                    axes_frame: None,
                 },
             },
         );
@@ -1133,6 +1134,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 
@@ -1152,6 +1154,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 
@@ -1303,6 +1306,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         let configured = app.world().get::<TransformGizmo>(gizmo).unwrap();
@@ -1336,6 +1340,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         assert_eq!(
@@ -1373,6 +1378,7 @@ mod tests {
                     size: None,
                     ring_colors: None,
                     ring_axes: None,
+                    axes_frame: None,
                 },
             );
         };
@@ -1404,20 +1410,22 @@ mod tests {
         assert!(facing_one, "added facing the viewer");
     }
 
-    /// A highlight lights one handle, or every one, until it is turned off;
-    /// on a joint control it shows the control in hand.
+    /// A highlight lights one handle, or every one, at the strength it asks
+    /// for or else fully, until it is turned off; on a joint control it
+    /// draws the control that strongly toward its in-hand look.
     #[test]
     fn a_highlight_lights_a_handle_or_the_whole_control() {
         let (mut app, body) = scene();
         robot(&mut app, body);
         let gizmo = add_goal(&mut app, "goal", None);
-        let highlight = |app: &mut App, handle, on| {
+        let highlight = |app: &mut App, handle, on, strength| {
             send(
                 app,
                 ControlCommand::Highlight {
                     key: "goal".into(),
                     handle,
                     on,
+                    strength,
                 },
             );
             app.world()
@@ -1427,14 +1435,21 @@ mod tests {
                 .clone()
         };
         let ring = GizmoHandle::Ring(1);
-        assert_eq!(highlight(&mut app, Some(ring), true), vec![ring]);
-        assert_eq!(highlight(&mut app, Some(ring), true), vec![ring], "once");
-        assert_eq!(highlight(&mut app, Some(ring), false), vec![]);
         assert_eq!(
-            highlight(&mut app, None, true).len(),
+            highlight(&mut app, Some(ring), true, None),
+            vec![(ring, 1.0)]
+        );
+        assert_eq!(
+            highlight(&mut app, Some(ring), true, Some(0.4)),
+            vec![(ring, 0.4)],
+            "a new strength replaces the old"
+        );
+        assert_eq!(highlight(&mut app, Some(ring), false, None), vec![]);
+        assert_eq!(
+            highlight(&mut app, None, true, None).len(),
             GizmoHandle::ALL.len()
         );
-        assert_eq!(highlight(&mut app, None, false), vec![]);
+        assert_eq!(highlight(&mut app, None, false, None), vec![]);
 
         send(
             &mut app,
@@ -1454,10 +1469,11 @@ mod tests {
                 key: TILT.into(),
                 handle: None,
                 on: true,
+                strength: Some(0.5),
             },
         );
         let joint = only::<JointGizmo>(&mut app).unwrap();
-        assert!(app.world().get::<JointGizmo>(joint).unwrap().show_in_hand);
+        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().highlight, 0.5);
     }
 
     /// A highlight or a change sent in the frame its control is added applies
@@ -1479,6 +1495,7 @@ mod tests {
                 key: "goal".into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
             ControlCommand::Configure {
                 key: "goal".into(),
@@ -1491,6 +1508,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         ]);
         app.update();
@@ -1522,6 +1540,7 @@ mod tests {
                 key: "nobody".into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
         );
         send(
@@ -1537,6 +1556,7 @@ mod tests {
                 size: None,
                 ring_colors: None,
                 ring_axes: None,
+                axes_frame: None,
             },
         );
         send(
@@ -1569,6 +1589,7 @@ mod tests {
                 key: TILT.into(),
                 handle: None,
                 on: true,
+                strength: None,
             },
         );
         assert_eq!(app.world().resource::<ControlCommands>().0.len(), 1);
@@ -1587,7 +1608,7 @@ mod tests {
         );
         app.update();
         let joint = only::<JointGizmo>(&mut app).unwrap();
-        assert!(app.world().get::<JointGizmo>(joint).unwrap().show_in_hand);
+        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().highlight, 1.0);
     }
 
     fn configure(key: &str, opacity: Option<f32>, interactive: Option<bool>) -> ControlCommand {
@@ -1602,6 +1623,7 @@ mod tests {
             size: None,
             ring_colors: None,
             ring_axes: None,
+            axes_frame: None,
         }
     }
 
@@ -1832,12 +1854,11 @@ mod tests {
         assert_eq!(opacity, 0.25);
     }
 
-    /// A control added to a ghosted robot is hidden from its first frame, so
-    /// an opacity sent the frame after takes hold at once.
+    /// A control added to a ghosted robot shows and takes the pointer as on
+    /// any other, until its driver hides it.
     #[test]
-    fn a_control_added_on_a_ghost_takes_an_opacity_at_once() {
+    fn a_control_added_on_a_ghost_shows_until_its_driver_hides_it() {
         let (mut app, body) = scene();
-        app.add_plugins(crate::hide_ghosted_controls);
         robot(&mut app, body);
         app.world_mut()
             .entity_mut(body)
@@ -1855,13 +1876,25 @@ mod tests {
             },
         );
         let joint = only::<JointGizmo>(&mut app).unwrap();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(joint),
+            Some(&Visibility::Inherited),
+            "a ghost's control shows"
+        );
+        assert!(app.world().get::<JointGizmo>(joint).unwrap().interactive);
+        send(
+            &mut app,
+            ControlCommand::Show {
+                key: TILT.into(),
+                visible: false,
+            },
+        );
         assert_eq!(
             app.world().get::<Visibility>(joint),
             Some(&Visibility::Hidden),
-            "hidden in the frame it is added"
+            "its driver hides it"
         );
-        send(&mut app, configure(TILT, Some(0.25), None));
-        assert_eq!(app.world().get::<JointGizmo>(joint).unwrap().opacity, 0.25);
     }
 
     /// A joint control fades as a transform control does.
@@ -1967,10 +2000,9 @@ mod tests {
         assert_eq!(opacity, 0.25);
     }
 
-    /// Hidden by a ghosting rather than by its host, a control takes an
-    /// opacity at once as well.
+    /// A robot ghosted after its control is added leaves the control shown.
     #[test]
-    fn a_control_hidden_by_a_ghosting_takes_an_opacity_at_once() {
+    fn ghosting_a_robot_leaves_its_controls_shown() {
         let (mut app, body) = scene();
         robot(&mut app, body);
         send(
@@ -1988,12 +2020,15 @@ mod tests {
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(gizmo),
-            Some(&Visibility::Hidden),
-            "hidden with its robot"
+            Some(&Visibility::Inherited),
+            "shown on its ghosted robot"
         );
-        send(&mut app, configure("whole", Some(0.25), None));
-        let opacity = app.world().get::<TransformGizmo>(gizmo).unwrap().opacity;
-        assert_eq!(opacity, 0.25);
+        assert!(
+            app.world()
+                .get::<TransformGizmo>(gizmo)
+                .unwrap()
+                .interactive
+        );
     }
 
     /// An opacity outside 0 to 1 is held to it, rather than reaching the

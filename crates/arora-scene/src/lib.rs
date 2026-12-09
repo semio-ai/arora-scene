@@ -257,7 +257,6 @@ impl Plugin for ScenePlugin {
             screens::ScreensPlugin,
             mounts::MountsPlugin,
         ))
-        .add_plugins(hide_ghosted_controls)
         .init_resource::<WashChoice>()
         // Read by the scene's gizmo systems; the test window's toggles set it.
         .init_resource::<toggles::GizmoChoice>()
@@ -1299,66 +1298,6 @@ fn wash_ghosts(
     };
     if *look != wanted {
         *look = wanted;
-    }
-}
-
-/// Every gizmo, of either kind, with its visibility.
-type Controls<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        Option<&'static JointGizmo>,
-        Option<&'static TransformGizmo>,
-        &'static mut Visibility,
-        Has<controls::HiddenByDriver>,
-    ),
-    Or<(With<JointGizmo>, With<TransformGizmo>)>,
->;
-
-/// Hides a gizmo the scene put on a ghosted robot itself, as the shared
-/// layer hides a driver's controls there: a ghost shows where the robot is,
-/// not something to take hold of. After the control commands and before the
-/// fade, as the shared layer's own hiding runs.
-pub(crate) fn hide_ghosted_controls(app: &mut App) {
-    app.add_systems(
-        Update,
-        hide_controls_on_ghosts
-            .after(controls::ControlSystems::Commands)
-            .before(controls::ControlSystems::Fade),
-    );
-}
-
-fn hide_controls_on_ghosts(
-    mut gizmos: Controls,
-    placed: Res<controls::Controls>,
-    ghosts: Query<(), With<Ghost>>,
-    parents: Query<&ChildOf>,
-) {
-    for (gizmo, joint, transform, mut visibility, hidden_by_driver) in &mut gizmos {
-        // A driver's control is hidden by the shared layer, under the same
-        // rule.
-        if placed.keys().any(|key| placed.gizmo(key) == Some(gizmo)) {
-            continue;
-        }
-        let Some(target) = joint
-            .map(|gizmo| gizmo.target)
-            .or(transform.map(|gizmo| gizmo.target))
-        else {
-            continue;
-        };
-        let ghosted = std::iter::once(target)
-            .chain(parents.iter_ancestors(target))
-            .any(|entity| ghosts.contains(entity));
-        // Shown only when neither the ghosting nor the driver hides it.
-        let wanted = if ghosted || hidden_by_driver {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
-        if *visibility != wanted {
-            *visibility = wanted;
-        }
     }
 }
 
